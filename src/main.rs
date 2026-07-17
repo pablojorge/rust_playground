@@ -1,5 +1,7 @@
-enum Transition<S> {
-    Next(S),
+enum Transition<S, D> {
+    State(S),
+    Data(D),
+    Both(S, D),
     None,
     Final
 }
@@ -13,8 +15,8 @@ trait Workflow {
     fn step(
         &self,
         state: &Self::State,
-        data: &mut Self::Data,
-    ) -> Result<Transition<Self::State>, Self::Error>;
+        data: &Self::Data,
+    ) -> Result<Transition<Self::State, Self::Data>, Self::Error>;
 }
 
 mod vault_deposit {
@@ -50,21 +52,20 @@ mod vault_deposit {
         fn step(
             &self,
             state: &Self::State,
-            data: &mut Self::Data,
-        ) -> Result<Transition<Self::State>, Self::Error> {
+            data: &Self::Data,
+        ) -> Result<Transition<Self::State, Self::Data>, Self::Error> {
             match state {
                 State::Initial => {
-                    println!("Requesting approve...");
-                    Ok(Transition::Next(State::ApproveRequested))
+                    self.request_approve();
+                    Ok(Transition::State(State::ApproveRequested))
                 }
                 State::ApproveRequested => {
                     if data.count > 0_u32 {
                         println!("Not executed yet ({}), waiting...", data.count);
-                        data.count -= 1;
-                        Ok(Transition::None)
+                        Ok(Transition::Data(Data { count: data.count - 1 }))
                     } else {
-                        println!("Approve executed, requesting deposit");
-                        Ok(Transition::Next(State::DepositRequested))
+                        self.request_deposit();
+                        Ok(Transition::State(State::DepositRequested))
                     }
                 }
                 State::DepositRequested => {
@@ -72,6 +73,16 @@ mod vault_deposit {
                     Ok(Transition::Final)
                 }
             }
+        }
+    }
+
+    impl VaultDeposit {
+        fn request_approve(&self) {
+            println!("Requesting approve...");
+        }
+
+        fn request_deposit(&self) {
+            println!("Requesting deposit...");
         }
     }
 }
@@ -88,15 +99,24 @@ fn run_workflow<S: serde::Serialize, D: serde::Serialize, E>(
 
     loop {
         let state_dump = serde_json::to_string(&state).unwrap();
-        println!("[.] Current state: {state_dump}, processing...");
-        match workflow.step(&state, &mut data) {
-            Ok(Transition::Next(next)) => {
+        let data_dump = serde_json::to_string(&data).unwrap();
+        println!("[.] Current state: {state_dump}, current data: {data_dump}, processing...");
+        match workflow.step(&state, &data) {
+            Ok(Transition::State(next)) => {
                 let next_dump = serde_json::to_string(&next).unwrap();
-                println!("[+] Transition from {state_dump} to {next_dump}");
+                println!("[+] Transition from state {state_dump} to {next_dump}");
                 state = next;
             }
+            Ok(Transition::Data(new_data)) => {
+                let new_data_dump = serde_json::to_string(&new_data).unwrap();
+                println!("[+] Data updated from {data_dump} to {new_data_dump}");
+                data = new_data;
+            }
+            Ok(Transition::Both(_, _)) => {
+                todo!()
+            }
             Ok(Transition::None) => {
-                println!("[-] State remains at {state_dump}")
+                println!("[-] State and data remain unchanged")
             }
             Ok(Transition::Final) => {
                 println!("[-] Reached final state, leaving...");
