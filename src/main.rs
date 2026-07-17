@@ -1,17 +1,28 @@
+use std::{collections::HashMap, marker::PhantomData};
+
 enum Transition<S, D> {
     State(S),
     Data(D),
     Both(S, D),
     None,
-    Final
+    Final,
 }
 
-trait Workflow {
-    type State: serde::Serialize;
-    type Data: serde::Serialize;
-    type Error;
+struct WorkflowError(String);
 
-    fn name(&self) -> String;
+trait WorkflowState: serde::Serialize + serde::de::DeserializeOwned {}
+impl<T> WorkflowState for T where T: serde::Serialize + serde::de::DeserializeOwned {}
+
+trait WorkflowData: serde::Serialize + serde::de::DeserializeOwned {}
+impl<T> WorkflowData for T where T: serde::Serialize + serde::de::DeserializeOwned {}
+
+trait Workflow {
+    type State: WorkflowState;
+    type Data: WorkflowData;
+    type Error: Into<WorkflowError>;
+
+    fn new() -> Self;
+
     fn step(
         &self,
         state: &Self::State,
@@ -19,17 +30,84 @@ trait Workflow {
     ) -> Result<Transition<Self::State, Self::Data>, Self::Error>;
 }
 
+trait WorkflowRunner {
+    fn step(&self, state: &str, data: &str) -> Result<Transition<String, String>, WorkflowError>;
+}
+
+struct GenericRunner<
+    S: WorkflowState,
+    D: WorkflowData,
+    E: Into<WorkflowError>,
+    W: Workflow<State = S, Data = D, Error = E>,
+> {
+    _state: PhantomData<S>,
+    _data: PhantomData<D>,
+    _err: PhantomData<E>,
+    _workflow: PhantomData<W>,
+}
+
+impl<
+    S: WorkflowState,
+    D: WorkflowData,
+    E: Into<WorkflowError>,
+    W: Workflow<State = S, Data = D, Error = E>,
+> GenericRunner<S, D, E, W>
+{
+    fn new() -> Self {
+        Self {
+            _state: PhantomData,
+            _data: PhantomData,
+            _err: PhantomData,
+            _workflow: PhantomData,
+        }
+    }
+}
+
+impl<S, D, E, W> WorkflowRunner for GenericRunner<S, D, E, W>
+where
+    S: WorkflowState,
+    D: WorkflowData,
+    E: Into<WorkflowError>,
+    W: Workflow<State = S, Data = D, Error = E>,
+{
+    fn step(&self, state: &str, data: &str) -> Result<Transition<String, String>, WorkflowError> {
+        // Deserialize state and data
+        let state: S = serde_json::from_str(state).map_err(|e| WorkflowError(e.to_string()))?;
+        let data: D = serde_json::from_str(data).map_err(|e| WorkflowError(e.to_string()))?;
+
+        // Instantiate and run:
+        let workflow = W::new();
+        let result = workflow.step(&state, &data).map_err(|e| e.into())?;
+
+        // Translate outcome:
+        match result {
+            Transition::State(s) => Ok(Transition::State(
+                serde_json::to_string(&s).map_err(|e| WorkflowError(e.to_string()))?,
+            )),
+            Transition::Data(d) => Ok(Transition::Data(
+                serde_json::to_string(&d).map_err(|e| WorkflowError(e.to_string()))?,
+            )),
+            Transition::Both(s, d) => Ok(Transition::Both(
+                serde_json::to_string(&s).map_err(|e| WorkflowError(e.to_string()))?,
+                serde_json::to_string(&d).map_err(|e| WorkflowError(e.to_string()))?,
+            )),
+            Transition::None => Ok(Transition::None),
+            Transition::Final => Ok(Transition::Final),
+        }
+    }
+}
+
 mod vault_deposit {
-    use super::{Transition, Workflow};
+    use super::{GenericRunner, Transition, Workflow, WorkflowError, WorkflowRunner};
 
     pub struct VaultDeposit;
 
-    #[derive(serde::Serialize)]
+    #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Data {
         pub count: u32,
     }
 
-    #[derive(serde::Serialize)]
+    #[derive(serde::Serialize, serde::Deserialize)]
     pub enum State {
         Initial,
         ApproveRequested,
@@ -40,13 +118,21 @@ mod vault_deposit {
         Generic(String),
     }
 
+    impl Into<WorkflowError> for Error {
+        fn into(self) -> WorkflowError {
+            match self {
+                Error::Generic(s) => WorkflowError(s),
+            }
+        }
+    }
+
     impl Workflow for VaultDeposit {
         type State = State;
         type Data = Data;
         type Error = Error;
 
-        fn name(&self) -> String {
-            "VaultDeposit".to_string()
+        fn new() -> Self {
+            Self
         }
 
         fn step(
@@ -62,7 +148,9 @@ mod vault_deposit {
                 State::ApproveRequested => {
                     if data.count > 0_u32 {
                         println!("Not executed yet ({}), waiting...", data.count);
-                        Ok(Transition::Data(Data { count: data.count - 1 }))
+                        Ok(Transition::Data(Data {
+                            count: data.count - 1,
+                        }))
                     } else {
                         self.request_deposit();
                         Ok(Transition::State(State::DepositRequested))
@@ -85,57 +173,129 @@ mod vault_deposit {
             println!("Requesting deposit...");
         }
     }
+
+    pub fn get_runner() -> Box<dyn WorkflowRunner> {
+        Box::new(GenericRunner::<State, Data, Error, VaultDeposit>::new())
+    }
 }
 
-fn run_workflow<S: serde::Serialize, D: serde::Serialize, E>(
-    workflow: impl Workflow<State = S, Data = D, Error = E>,
-    starting_state: S,
-    initial_data: D
-) -> Result<(), E> {
-    let mut state = starting_state;
-    let mut data = initial_data;
+struct RunnerRegistry {
+    registry: HashMap<String, Box<dyn WorkflowRunner>>,
+}
 
-    println!("Running workflow '{}'...", workflow.name());
-
-    loop {
-        let state_dump = serde_json::to_string(&state).unwrap();
-        let data_dump = serde_json::to_string(&data).unwrap();
-        println!("[.] Current state: {state_dump}, current data: {data_dump}, processing...");
-        match workflow.step(&state, &data) {
-            Ok(Transition::State(next)) => {
-                let next_dump = serde_json::to_string(&next).unwrap();
-                println!("[+] Transition from state {state_dump} to {next_dump}");
-                state = next;
-            }
-            Ok(Transition::Data(new_data)) => {
-                let new_data_dump = serde_json::to_string(&new_data).unwrap();
-                println!("[+] Data updated from {data_dump} to {new_data_dump}");
-                data = new_data;
-            }
-            Ok(Transition::Both(_, _)) => {
-                todo!()
-            }
-            Ok(Transition::None) => {
-                println!("[-] State and data remain unchanged")
-            }
-            Ok(Transition::Final) => {
-                println!("[-] Reached final state, leaving...");
-                break;
-            }
-            Err(e) => {
-                println!("[!] Error processing {state_dump}")
-            }
+impl RunnerRegistry {
+    fn new() -> Self {
+        Self {
+            registry: Default::default(),
         }
     }
 
-    Ok(())
+    fn register(&mut self, flow: &str, runner: Box<dyn WorkflowRunner>) {
+        self.registry.insert(flow.to_string(), runner);
+    }
+}
+
+struct PersistedWorkflow {
+    id: u32,
+    flow: String,
+    state: String,
+    data: String,
+    finished: bool,
+}
+
+impl PersistedWorkflow {
+    fn new(id: u32, flow: String, state: String, data: String) -> Self {
+        Self {
+            id,
+            flow,
+            state,
+            data,
+            finished: false,
+        }
+    }
+}
+
+struct WorkflowsProcessor {
+    registry: RunnerRegistry,
+    store: HashMap<u32, PersistedWorkflow>,
+}
+
+impl WorkflowsProcessor {
+    fn new(registry: RunnerRegistry) -> Self {
+        Self {
+            registry,
+            store: Default::default(),
+        }
+    }
+
+    fn add(&mut self, flow: PersistedWorkflow) {
+        self.store.insert(flow.id, flow);
+    }
+
+    // Return true if there's at least one pending item
+    fn process(&mut self) -> bool {
+        let mut some_pending = false;
+        for (id, flow) in self.store.iter_mut() {
+            if flow.finished {
+                println!("Flow {id} is finished, skipping");
+                continue;
+            }
+
+            println!("\nFlow {id} is NOT finished, processing");
+            let Some(runner) = self.registry.registry.get(&flow.flow) else {
+                panic!("No runner registered for {}", flow.flow);
+            };
+            println!(
+                "[.] Current state: {}, current data: {}, processing...",
+                flow.state, flow.data
+            );
+            match runner.step(&flow.state, &flow.data) {
+                Ok(Transition::State(next)) => {
+                    println!("[+] Transition from state {} to {}", flow.state, next);
+                    flow.state = next;
+                }
+                Ok(Transition::Data(new_data)) => {
+                    println!("[+] Data updated from {} to {}", flow.data, new_data);
+                    flow.data = new_data;
+                }
+                Ok(Transition::Both(_, _)) => {
+                    todo!()
+                }
+                Ok(Transition::None) => {
+                    println!("[-] State and data remain unchanged")
+                }
+                Ok(Transition::Final) => {
+                    println!("[-] Reached final state, leaving...");
+                    flow.finished = true;
+                    continue;
+                }
+                Err(e) => {
+                    println!("[!] Error processing {}", e.0)
+                }
+            }
+            some_pending = true;
+        }
+        some_pending
+    }
 }
 
 fn main() {
-    let flow = vault_deposit::VaultDeposit;
+    let mut runners = RunnerRegistry::new();
+    runners.register("vault_deposit", vault_deposit::get_runner());
 
-    match run_workflow(flow, vault_deposit::State::Initial, vault_deposit::Data { count: 3 }) {
-        Ok(_) => println!("Success"),
-        Err(_) => println!("Error"),
+    let mut store = WorkflowsProcessor::new(runners);
+    store.add(PersistedWorkflow {
+        id: 1,
+        flow: "vault_deposit".to_string(),
+        state: serde_json::to_string(&vault_deposit::State::Initial).unwrap(),
+        data: serde_json::to_string(&vault_deposit::Data { count: 3 }).unwrap(),
+        finished: false,
+    });
+
+    loop {
+        if !store.process() {
+            println!("All processed!");
+            break;
+        }
     }
 }
