@@ -183,7 +183,7 @@ mod vault_deposit {
     }
 
     pub fn get_runner() -> Box<dyn WorkflowRunner> {
-        Box::new(GenericRunner::<State, Data, Error, VaultDeposit>::new())
+        Box::new(GenericRunner::<_, _, _, VaultDeposit>::new())
     }
 }
 
@@ -217,7 +217,7 @@ impl NestedFlow {
         Ok(serde_json::from_str(&self.flow).unwrap())
     }
 
-    fn step(&self, runner: &impl WorkflowRunner) -> Result<NestedTransition, WorkflowError> {
+    fn step(&self, runner: &dyn WorkflowRunner) -> Result<NestedTransition, WorkflowError> {
         match runner.step(&self.state, &self.data) {
             Err(e) => Err(e),
             Ok(transition) => Ok(match transition {
@@ -279,6 +279,15 @@ mod nested_flows {
         FlavorB,
     }
 
+    impl ChildFlow {
+        fn get_runner(&self) -> Box<dyn WorkflowRunner> {
+            match self {
+                ChildFlow::FlavorA => Box::new(GenericRunner::<_, _, _, FlavorA>::new()),
+                ChildFlow::FlavorB => todo!(),
+            }
+        }
+    }
+
     #[derive(serde::Serialize, serde::Deserialize)]
     pub enum ParentState {
         Initial,
@@ -333,13 +342,10 @@ mod nested_flows {
                 }
                 ParentState::WaitingChild => {
                     let nested = data.child.as_ref().unwrap();
-                    let result = match nested.flow().unwrap() {
-                        ChildFlow::FlavorA => {
-                            nested.step(&GenericRunner::<_, _, _, FlavorA>::new())
-                        }
-                        ChildFlow::FlavorB => todo!(),
-                    };
-                    Ok(result?.into())
+                    let flow: ChildFlow = nested.flow().unwrap();
+                    let runner = flow.get_runner();
+                    let result = nested.step(runner.as_ref())?;
+                    Ok(result.into())
                 }
             }
         }
