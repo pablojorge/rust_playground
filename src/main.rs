@@ -243,14 +243,34 @@ impl NestedFlow {
     }
 }
 
+impl<S, D> From<NestedTransition> for Transition<S, D>
+where
+    S: WorkflowState,
+    D: WorkflowData + From<NestedFlow>,
+{
+    fn from(value: NestedTransition) -> Self {
+        match value {
+            NestedTransition::Next(nested) => Transition::Data(D::from(nested)),
+            NestedTransition::None => Transition::None,
+            NestedTransition::Final => Transition::Final,
+        }
+    }
+}
+
 mod nested_flows {
-    use super::{GenericRunner, NestedFlow, NestedTransition, Transition, Workflow, WorkflowError, WorkflowRunner};
+    use super::{GenericRunner, NestedFlow, Transition, Workflow, WorkflowError, WorkflowRunner};
 
     pub struct ParentFlow;
 
     #[derive(serde::Serialize, serde::Deserialize, Default)]
     pub struct ParentData {
         pub child: Option<NestedFlow>,
+    }
+
+    impl From<NestedFlow> for ParentData {
+        fn from(value: NestedFlow) -> Self {
+            Self { child: Some(value) }
+        }
     }
 
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -277,6 +297,12 @@ mod nested_flows {
         }
     }
 
+    impl From<WorkflowError> for Error {
+        fn from(value: WorkflowError) -> Self {
+            Self::Generic(value.to_string())
+        }
+    }
+
     impl Workflow for ParentFlow {
         type State = ParentState;
         type Data = ParentData;
@@ -300,7 +326,7 @@ mod nested_flows {
                             child: Some(NestedFlow::new(
                                 ChildFlow::FlavorA,
                                 FlavorAState::Initial,
-                                FlavorAData { counter: 4 }
+                                FlavorAData { counter: 4 },
                             )),
                         },
                     ))
@@ -313,16 +339,7 @@ mod nested_flows {
                         }
                         ChildFlow::FlavorB => todo!(),
                     };
-                    match result {
-                        Err(err) => Err(Error::Generic(err.to_string())),
-                        Ok(transition) => Ok(match transition {
-                            NestedTransition::Next(nested) => Transition::Data(ParentData {
-                                child: Some(nested),
-                            }),
-                            NestedTransition::None => Transition::None,
-                            NestedTransition::Final => Transition::Final,
-                        }),
-                    }
+                    Ok(result?.into())
                 }
             }
         }
