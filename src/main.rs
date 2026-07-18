@@ -105,6 +105,10 @@ where
     }
 }
 
+trait Runnable {
+    fn get_runner(&self) -> Box<dyn WorkflowRunner>;
+}
+
 mod vault_deposit {
     use super::{GenericRunner, Transition, Workflow, WorkflowError, WorkflowRunner};
 
@@ -213,11 +217,15 @@ impl NestedFlow {
         }
     }
 
-    fn flow<T: serde::de::DeserializeOwned>(&self) -> Result<T, WorkflowError> {
+    fn flow<T: serde::de::DeserializeOwned + Runnable>(&self) -> Result<T, WorkflowError> {
         Ok(serde_json::from_str(&self.flow).unwrap())
     }
 
-    fn step(&self, runner: &dyn WorkflowRunner) -> Result<NestedTransition, WorkflowError> {
+    fn step<T: serde::de::DeserializeOwned + Runnable>(
+        &self,
+    ) -> Result<NestedTransition, WorkflowError> {
+        let flow: T = self.flow()?;
+        let runner = flow.get_runner();
         match runner.step(&self.state, &self.data) {
             Err(e) => Err(e),
             Ok(transition) => Ok(match transition {
@@ -258,6 +266,8 @@ where
 }
 
 mod nested_flows {
+    use crate::Runnable;
+
     use super::{GenericRunner, NestedFlow, Transition, Workflow, WorkflowError, WorkflowRunner};
 
     pub struct ParentFlow;
@@ -279,7 +289,7 @@ mod nested_flows {
         FlavorB,
     }
 
-    impl ChildFlow {
+    impl Runnable for ChildFlow {
         fn get_runner(&self) -> Box<dyn WorkflowRunner> {
             match self {
                 ChildFlow::FlavorA => Box::new(GenericRunner::<_, _, _, FlavorA>::new()),
@@ -342,9 +352,7 @@ mod nested_flows {
                 }
                 ParentState::WaitingChild => {
                     let nested = data.child.as_ref().unwrap();
-                    let flow: ChildFlow = nested.flow().unwrap();
-                    let runner = flow.get_runner();
-                    let result = nested.step(runner.as_ref())?;
+                    let result = nested.step::<ChildFlow>()?;
                     Ok(result.into())
                 }
             }
