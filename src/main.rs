@@ -8,6 +8,7 @@ enum Transition<S, D> {
     Final,
 }
 
+#[derive(Debug)]
 struct WorkflowError(String);
 
 impl ToString for WorkflowError {
@@ -37,6 +38,7 @@ trait Workflow {
 }
 
 trait WorkflowRunner {
+    #[must_use]
     fn step(&self, state: &str, data: &str) -> Result<Transition<String, String>, WorkflowError>;
 }
 
@@ -185,20 +187,74 @@ mod vault_deposit {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct NestedFlow {
+    pub flow: String,
+    pub state: String,
+    pub data: String,
+}
+
+enum NestedTransition {
+    Next(NestedFlow),
+    None,
+    Final,
+}
+
+impl NestedFlow {
+    fn new<T: serde::Serialize, S: WorkflowState, D: WorkflowData>(
+        flow: T,
+        state: S,
+        data: D,
+    ) -> Self {
+        Self {
+            flow: serde_json::to_string(&flow).unwrap(),
+            state: serde_json::to_string(&state).unwrap(),
+            data: serde_json::to_string(&data).unwrap(),
+        }
+    }
+
+    fn flow<T: serde::de::DeserializeOwned>(&self) -> Result<T, WorkflowError> {
+        Ok(serde_json::from_str(&self.flow).unwrap())
+    }
+
+    fn step(&self, runner: &impl WorkflowRunner) -> Result<NestedTransition, WorkflowError> {
+        match runner.step(&self.state, &self.data) {
+            Err(e) => Err(e),
+            Ok(transition) => Ok(match transition {
+                Transition::State(state) => NestedTransition::Next(NestedFlow {
+                    flow: self.flow.clone(),
+                    state: state,
+                    data: self.data.clone(),
+                }),
+                Transition::Data(data) => NestedTransition::Next(NestedFlow {
+                    flow: self.flow.clone(),
+                    state: self.state.clone(),
+                    data: data,
+                }),
+                Transition::Both(state, data) => NestedTransition::Next(NestedFlow {
+                    flow: self.flow.clone(),
+                    state: state,
+                    data: data,
+                }),
+                Transition::None => NestedTransition::None,
+                Transition::Final => NestedTransition::Final,
+            }),
+        }
+    }
+}
+
 mod nested_flows {
-    use super::{GenericRunner, Transition, Workflow, WorkflowError, WorkflowRunner};
+    use super::{GenericRunner, NestedFlow, NestedTransition, Transition, Workflow, WorkflowError, WorkflowRunner};
 
     pub struct ParentFlow;
 
     #[derive(serde::Serialize, serde::Deserialize, Default)]
     pub struct ParentData {
-        pub child_flow: Option<ChildFlow>,
-        pub child_state: Option<String>,
-        pub child_data: Option<String>,
+        pub child: Option<NestedFlow>,
     }
 
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
-    enum ChildFlow {
+    pub enum ChildFlow {
         FlavorA,
         FlavorB,
     }
@@ -241,46 +297,30 @@ mod nested_flows {
                     Ok(Transition::Both(
                         ParentState::WaitingChild,
                         ParentData {
-                            child_flow: Some(ChildFlow::FlavorA),
-                            child_state: Some(
-                                serde_json::to_string(&FlavorAState::Initial).unwrap(),
-                            ),
-                            child_data: Some(
-                                serde_json::to_string(&FlavorAData { counter: 4 }).unwrap(),
-                            ),
+                            child: Some(NestedFlow::new(
+                                ChildFlow::FlavorA,
+                                FlavorAState::Initial,
+                                FlavorAData { counter: 4 }
+                            )),
                         },
                     ))
                 }
                 ParentState::WaitingChild => {
-                    let child_state = data.child_state.as_ref().unwrap();
-                    let child_data = data.child_data.as_ref().unwrap();
-                    let result = match data.child_flow.as_ref().unwrap() {
+                    let nested = data.child.as_ref().unwrap();
+                    let result = match nested.flow().unwrap() {
                         ChildFlow::FlavorA => {
-                            let runner = GenericRunner::<_, _, _, FlavorA>::new();
-                            runner.step(child_state.as_str(), child_data.as_str())
+                            nested.step(&GenericRunner::<_, _, _, FlavorA>::new())
                         }
                         ChildFlow::FlavorB => todo!(),
                     };
                     match result {
                         Err(err) => Err(Error::Generic(err.to_string())),
                         Ok(transition) => Ok(match transition {
-                            Transition::State(next) => Transition::Data(ParentData {
-                                child_flow: data.child_flow.clone(),
-                                child_state: Some(next),
-                                child_data: data.child_data.clone(),
+                            NestedTransition::Next(nested) => Transition::Data(ParentData {
+                                child: Some(nested),
                             }),
-                            Transition::Data(new_data) => Transition::Data(ParentData {
-                                child_flow: data.child_flow.clone(),
-                                child_state: data.child_state.clone(),
-                                child_data: Some(new_data),
-                            }),
-                            Transition::Both(next, new_data) => Transition::Data(ParentData {
-                                child_flow: data.child_flow.clone(),
-                                child_data: Some(next),
-                                child_state: Some(new_data),
-                            }),
-                            Transition::None => Transition::None,
-                            Transition::Final => Transition::Final,
+                            NestedTransition::None => Transition::None,
+                            NestedTransition::Final => Transition::Final,
                         }),
                     }
                 }
