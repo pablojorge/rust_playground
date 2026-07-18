@@ -10,6 +10,12 @@ enum Transition<S, D> {
 
 struct WorkflowError(String);
 
+impl ToString for WorkflowError {
+    fn to_string(&self) -> String {
+        self.0.clone()
+    }
+}
+
 trait WorkflowState: serde::Serialize + serde::de::DeserializeOwned {}
 impl<T> WorkflowState for T where T: serde::Serialize + serde::de::DeserializeOwned {}
 
@@ -179,6 +185,165 @@ mod vault_deposit {
     }
 }
 
+mod nested_flows {
+    use super::{GenericRunner, Transition, Workflow, WorkflowError, WorkflowRunner};
+
+    pub struct ParentFlow;
+
+    #[derive(serde::Serialize, serde::Deserialize, Default)]
+    pub struct ParentData {
+        pub child_flow: Option<ChildFlow>,
+        pub child_state: Option<String>,
+        pub child_data: Option<String>,
+    }
+
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    enum ChildFlow {
+        FlavorA,
+        FlavorB,
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub enum ParentState {
+        Initial,
+        WaitingChild,
+    }
+
+    pub enum Error {
+        Generic(String),
+    }
+
+    impl Into<WorkflowError> for Error {
+        fn into(self) -> WorkflowError {
+            match self {
+                Error::Generic(s) => WorkflowError(s),
+            }
+        }
+    }
+
+    impl Workflow for ParentFlow {
+        type State = ParentState;
+        type Data = ParentData;
+        type Error = Error;
+
+        fn new() -> Self {
+            Self
+        }
+
+        fn step(
+            &self,
+            state: &Self::State,
+            data: &Self::Data,
+        ) -> Result<Transition<Self::State, Self::Data>, Self::Error> {
+            match state {
+                ParentState::Initial => {
+                    println!("Starting nested flow FlavorA");
+                    Ok(Transition::Both(
+                        ParentState::WaitingChild,
+                        ParentData {
+                            child_flow: Some(ChildFlow::FlavorA),
+                            child_state: Some(
+                                serde_json::to_string(&FlavorAState::Initial).unwrap(),
+                            ),
+                            child_data: Some(
+                                serde_json::to_string(&FlavorAData { counter: 4 }).unwrap(),
+                            ),
+                        },
+                    ))
+                }
+                ParentState::WaitingChild => {
+                    let child_state = data.child_state.as_ref().unwrap();
+                    let child_data = data.child_data.as_ref().unwrap();
+                    let result = match data.child_flow.as_ref().unwrap() {
+                        ChildFlow::FlavorA => {
+                            let runner = GenericRunner::<_, _, _, FlavorA>::new();
+                            runner.step(child_state.as_str(), child_data.as_str())
+                        }
+                        ChildFlow::FlavorB => todo!(),
+                    };
+                    match result {
+                        Err(err) => Err(Error::Generic(err.to_string())),
+                        Ok(transition) => Ok(match transition {
+                            Transition::State(next) => Transition::Data(ParentData {
+                                child_flow: data.child_flow.clone(),
+                                child_state: Some(next),
+                                child_data: data.child_data.clone(),
+                            }),
+                            Transition::Data(new_data) => Transition::Data(ParentData {
+                                child_flow: data.child_flow.clone(),
+                                child_state: data.child_state.clone(),
+                                child_data: Some(new_data),
+                            }),
+                            Transition::Both(next, new_data) => Transition::Data(ParentData {
+                                child_flow: data.child_flow.clone(),
+                                child_data: Some(next),
+                                child_state: Some(new_data),
+                            }),
+                            Transition::None => Transition::None,
+                            Transition::Final => Transition::Final,
+                        }),
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn get_runner() -> Box<dyn WorkflowRunner> {
+        Box::new(GenericRunner::<_, _, _, ParentFlow>::new())
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    enum FlavorAState {
+        Initial,
+        Step1,
+        Step2,
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct FlavorAData {
+        counter: u32,
+    }
+
+    struct FlavorA;
+
+    impl Workflow for FlavorA {
+        type State = FlavorAState;
+        type Data = FlavorAData;
+        type Error = Error;
+
+        fn new() -> Self {
+            Self
+        }
+
+        fn step(
+            &self,
+            state: &Self::State,
+            data: &Self::Data,
+        ) -> Result<Transition<Self::State, Self::Data>, Self::Error> {
+            match state {
+                FlavorAState::Initial => {
+                    println!("FlavorA initial!");
+                    Ok(Transition::State(FlavorAState::Step1))
+                }
+                FlavorAState::Step1 => {
+                    println!("FlavorA Step 1");
+                    if data.counter > 0 {
+                        Ok(Transition::Data(FlavorAData {
+                            counter: data.counter - 1,
+                        }))
+                    } else {
+                        Ok(Transition::State(FlavorAState::Step2))
+                    }
+                }
+                FlavorAState::Step2 => {
+                    println!("FlavorA Step 2");
+                    Ok(Transition::Final)
+                }
+            }
+        }
+    }
+}
+
 struct RunnerRegistry {
     registry: HashMap<String, Box<dyn WorkflowRunner>>,
 }
@@ -258,8 +423,13 @@ impl WorkflowsProcessor {
                     println!("[+] Data updated from {} to {}", flow.data, new_data);
                     flow.data = new_data;
                 }
-                Ok(Transition::Both(_, _)) => {
-                    todo!()
+                Ok(Transition::Both(next, new_data)) => {
+                    println!(
+                        "[+] State '{}' -> '{}', data: '{}' -> '{}'",
+                        flow.state, next, flow.data, new_data
+                    );
+                    flow.state = next;
+                    flow.data = new_data;
                 }
                 Ok(Transition::None) => {
                     println!("[-] State and data remain unchanged")
@@ -282,6 +452,7 @@ impl WorkflowsProcessor {
 fn main() {
     let mut runners = RunnerRegistry::new();
     runners.register("vault_deposit", vault_deposit::get_runner());
+    runners.register("parent_flow", nested_flows::get_runner());
 
     let mut store = WorkflowsProcessor::new(runners);
     store.add(PersistedWorkflow {
@@ -289,6 +460,13 @@ fn main() {
         flow: "vault_deposit".to_string(),
         state: serde_json::to_string(&vault_deposit::State::Initial).unwrap(),
         data: serde_json::to_string(&vault_deposit::Data { count: 3 }).unwrap(),
+        finished: false,
+    });
+    store.add(PersistedWorkflow {
+        id: 2,
+        flow: "parent_flow".to_string(),
+        state: serde_json::to_string(&nested_flows::ParentState::Initial).unwrap(),
+        data: serde_json::to_string(&nested_flows::ParentData::default()).unwrap(),
         finished: false,
     });
 
