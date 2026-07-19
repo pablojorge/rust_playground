@@ -1,4 +1,6 @@
-use std::{collections::HashMap, marker::PhantomData};
+use std::{collections::HashMap, fmt::Display, marker::PhantomData};
+
+use serde::{Deserialize, Serialize};
 
 enum Transition<S, D> {
     State(S),
@@ -23,6 +25,48 @@ impl<T> WorkflowState for T where T: serde::Serialize + serde::de::DeserializeOw
 trait WorkflowData: serde::Serialize + serde::de::DeserializeOwned {}
 impl<T> WorkflowData for T where T: serde::Serialize + serde::de::DeserializeOwned {}
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct PersistedState(serde_json::Value);
+
+impl PersistedState {
+    fn serialize<S: WorkflowState>(state: S) -> Result<Self, WorkflowError> {
+        Ok(Self(
+            serde_json::to_value(state).map_err(|e| WorkflowError(e.to_string()))?,
+        ))
+    }
+
+    fn deserialize<S: WorkflowState>(&self) -> Result<S, WorkflowError> {
+        serde_json::from_value(self.0.clone()).map_err(|e| WorkflowError(e.to_string()))
+    }
+}
+
+impl Display for PersistedState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct PersistedData(serde_json::Value);
+
+impl PersistedData {
+    fn serialize<S: WorkflowData>(data: S) -> Result<Self, WorkflowError> {
+        Ok(Self(
+            serde_json::to_value(data).map_err(|e| WorkflowError(e.to_string()))?,
+        ))
+    }
+
+    fn deserialize<S: WorkflowData>(&self) -> Result<S, WorkflowError> {
+        serde_json::from_value(self.0.clone()).map_err(|e| WorkflowError(e.to_string()))
+    }
+}
+
+impl Display for PersistedData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 trait Workflow {
     type State: WorkflowState;
     type Data: WorkflowData;
@@ -39,7 +83,11 @@ trait Workflow {
 
 trait WorkflowRunner {
     #[must_use]
-    fn step(&self, state: &str, data: &str) -> Result<Transition<String, String>, WorkflowError>;
+    fn step(
+        &self,
+        state: &PersistedState,
+        data: &PersistedData,
+    ) -> Result<Transition<PersistedState, PersistedData>, WorkflowError>;
 }
 
 struct GenericRunner<
@@ -78,10 +126,14 @@ where
     E: Into<WorkflowError>,
     W: Workflow<State = S, Data = D, Error = E>,
 {
-    fn step(&self, state: &str, data: &str) -> Result<Transition<String, String>, WorkflowError> {
+    fn step(
+        &self,
+        state: &PersistedState,
+        data: &PersistedData,
+    ) -> Result<Transition<PersistedState, PersistedData>, WorkflowError> {
         // Deserialize state and data
-        let state: S = serde_json::from_str(state).map_err(|e| WorkflowError(e.to_string()))?;
-        let data: D = serde_json::from_str(data).map_err(|e| WorkflowError(e.to_string()))?;
+        let state: S = state.deserialize()?;
+        let data: D = data.deserialize()?;
 
         // Instantiate and run:
         let workflow = W::new();
@@ -89,15 +141,11 @@ where
 
         // Translate outcome:
         match result {
-            Transition::State(s) => Ok(Transition::State(
-                serde_json::to_string(&s).map_err(|e| WorkflowError(e.to_string()))?,
-            )),
-            Transition::Data(d) => Ok(Transition::Data(
-                serde_json::to_string(&d).map_err(|e| WorkflowError(e.to_string()))?,
-            )),
+            Transition::State(s) => Ok(Transition::State(PersistedState::serialize(s)?)),
+            Transition::Data(d) => Ok(Transition::Data(PersistedData::serialize(d)?)),
             Transition::Both(s, d) => Ok(Transition::Both(
-                serde_json::to_string(&s).map_err(|e| WorkflowError(e.to_string()))?,
-                serde_json::to_string(&d).map_err(|e| WorkflowError(e.to_string()))?,
+                PersistedState::serialize(s)?,
+                PersistedData::serialize(d)?,
             )),
             Transition::None => Ok(Transition::None),
             Transition::Final => Ok(Transition::Final),
@@ -110,8 +158,8 @@ fn build_runner<'a, W: Workflow + 'a>() -> Box<dyn WorkflowRunner + 'a> {
 }
 
 mod vault_deposit {
-    use crate::build_runner;
     use super::{Transition, Workflow, WorkflowError, WorkflowRunner};
+    use crate::build_runner;
 
     struct VaultDeposit;
 
@@ -194,8 +242,8 @@ mod vault_deposit {
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct NestedFlow {
-    pub state: serde_json::Value,
-    pub data: serde_json::Value,
+    pub state: PersistedState,
+    pub data: PersistedData,
 }
 
 enum NestedTransition {
@@ -205,30 +253,28 @@ enum NestedTransition {
 }
 
 impl NestedFlow {
-    fn new<S: WorkflowState, D: WorkflowData>(state: S, data: D) -> Self {
-        Self {
-            state: serde_json::to_value(&state).unwrap(),
-            data: serde_json::to_value(&data).unwrap(),
-        }
+    fn new<S: WorkflowState, D: WorkflowData>(state: S, data: D) -> Result<Self, WorkflowError> {
+        Ok(Self {
+            state: PersistedState::serialize(state)?,
+            data: PersistedData::serialize(data)?,
+        })
     }
 
     fn step(&self, runner: &dyn WorkflowRunner) -> Result<NestedTransition, WorkflowError> {
-        let state = serde_json::to_string(&self.state).unwrap();
-        let data = serde_json::to_string(&self.data).unwrap();
-        match runner.step(&state, &data) {
+        match runner.step(&self.state, &self.data) {
             Err(e) => Err(e),
             Ok(transition) => Ok(match transition {
                 Transition::State(state) => NestedTransition::Next(NestedFlow {
-                    state: serde_json::from_str(&state).unwrap(),
+                    state: state,
                     data: self.data.clone(),
                 }),
                 Transition::Data(data) => NestedTransition::Next(NestedFlow {
                     state: self.state.clone(),
-                    data: serde_json::from_str(&data).unwrap(),
+                    data: data,
                 }),
                 Transition::Both(state, data) => NestedTransition::Next(NestedFlow {
-                    state: serde_json::from_str(&state).unwrap(),
-                    data: serde_json::from_str(&data).unwrap(),
+                    state: state,
+                    data: data,
                 }),
                 Transition::None => NestedTransition::None,
                 Transition::Final => NestedTransition::Final,
@@ -316,7 +362,7 @@ mod nested_flows {
                             child: Some(NestedFlow::new(
                                 FlavorAState::Initial,
                                 FlavorAData { counter: 4 },
-                            )),
+                            )?),
                         },
                     ))
                 }
@@ -403,20 +449,24 @@ impl RunnerRegistry {
 struct PersistedWorkflow {
     id: u32,
     flow: String,
-    state: String,
-    data: String,
+    state: PersistedState,
+    data: PersistedData,
     finished: bool,
 }
 
 impl PersistedWorkflow {
-    fn new(id: u32, flow: String, state: String, data: String) -> Self {
-        Self {
-            id,
+    fn new<S: WorkflowState, D: WorkflowData>(
+        flow: String,
+        state: S,
+        data: D,
+    ) -> Result<Self, WorkflowError> {
+        Ok(Self {
+            id: 0,
             flow,
-            state,
-            data,
+            state: PersistedState::serialize(state)?,
+            data: PersistedData::serialize(data)?,
             finished: false,
-        }
+        })
     }
 }
 
@@ -495,20 +545,22 @@ fn main() {
     runners.register("parent_flow", nested_flows::get_runner());
 
     let mut store = WorkflowsProcessor::new(runners);
-    store.add(PersistedWorkflow {
-        id: 1,
-        flow: "vault_deposit".to_string(),
-        state: serde_json::to_string(&vault_deposit::State::Initial).unwrap(),
-        data: serde_json::to_string(&vault_deposit::Data { count: 3 }).unwrap(),
-        finished: false,
-    });
-    store.add(PersistedWorkflow {
-        id: 2,
-        flow: "parent_flow".to_string(),
-        state: serde_json::to_string(&nested_flows::ParentState::Initial).unwrap(),
-        data: serde_json::to_string(&nested_flows::ParentData::default()).unwrap(),
-        finished: false,
-    });
+    store.add(
+        PersistedWorkflow::new(
+            "vault_deposit".to_string(),
+            vault_deposit::State::Initial,
+            vault_deposit::Data { count: 3 },
+        )
+        .unwrap(),
+    );
+    store.add(
+        PersistedWorkflow::new(
+            "parent_flow".to_string(),
+            nested_flows::ParentState::Initial,
+            nested_flows::ParentData::default(),
+        )
+        .unwrap(),
+    );
 
     loop {
         if !store.process() {
