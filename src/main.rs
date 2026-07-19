@@ -105,14 +105,15 @@ where
     }
 }
 
-trait Runnable {
-    fn get_runner(&self) -> Box<dyn WorkflowRunner>;
+fn build_runner<'a, W: Workflow + 'a>() -> Box<dyn WorkflowRunner + 'a> {
+    Box::new(GenericRunner::<_, _, _, W>::new())
 }
 
 mod vault_deposit {
-    use super::{GenericRunner, Transition, Workflow, WorkflowError, WorkflowRunner};
+    use crate::build_runner;
+    use super::{Transition, Workflow, WorkflowError, WorkflowRunner};
 
-    pub struct VaultDeposit;
+    struct VaultDeposit;
 
     #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Data {
@@ -187,15 +188,14 @@ mod vault_deposit {
     }
 
     pub fn get_runner() -> Box<dyn WorkflowRunner> {
-        Box::new(GenericRunner::<_, _, _, VaultDeposit>::new())
+        build_runner::<VaultDeposit>()
     }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct NestedFlow {
-    pub flow: String,
-    pub state: String,
-    pub data: String,
+    pub state: serde_json::Value,
+    pub data: serde_json::Value,
 }
 
 enum NestedTransition {
@@ -205,44 +205,30 @@ enum NestedTransition {
 }
 
 impl NestedFlow {
-    fn new<T: serde::Serialize, S: WorkflowState, D: WorkflowData>(
-        flow: T,
-        state: S,
-        data: D,
-    ) -> Self {
+    fn new<S: WorkflowState, D: WorkflowData>(state: S, data: D) -> Self {
         Self {
-            flow: serde_json::to_string(&flow).unwrap(),
-            state: serde_json::to_string(&state).unwrap(),
-            data: serde_json::to_string(&data).unwrap(),
+            state: serde_json::to_value(&state).unwrap(),
+            data: serde_json::to_value(&data).unwrap(),
         }
     }
 
-    fn flow<T: serde::de::DeserializeOwned + Runnable>(&self) -> Result<T, WorkflowError> {
-        Ok(serde_json::from_str(&self.flow).unwrap())
-    }
-
-    fn step<T: serde::de::DeserializeOwned + Runnable>(
-        &self,
-    ) -> Result<NestedTransition, WorkflowError> {
-        let flow: T = self.flow()?;
-        let runner = flow.get_runner();
-        match runner.step(&self.state, &self.data) {
+    fn step(&self, runner: &dyn WorkflowRunner) -> Result<NestedTransition, WorkflowError> {
+        let state = serde_json::to_string(&self.state).unwrap();
+        let data = serde_json::to_string(&self.data).unwrap();
+        match runner.step(&state, &data) {
             Err(e) => Err(e),
             Ok(transition) => Ok(match transition {
                 Transition::State(state) => NestedTransition::Next(NestedFlow {
-                    flow: self.flow.clone(),
-                    state: state,
+                    state: serde_json::from_str(&state).unwrap(),
                     data: self.data.clone(),
                 }),
                 Transition::Data(data) => NestedTransition::Next(NestedFlow {
-                    flow: self.flow.clone(),
                     state: self.state.clone(),
-                    data: data,
+                    data: serde_json::from_str(&data).unwrap(),
                 }),
                 Transition::Both(state, data) => NestedTransition::Next(NestedFlow {
-                    flow: self.flow.clone(),
-                    state: state,
-                    data: data,
+                    state: serde_json::from_str(&state).unwrap(),
+                    data: serde_json::from_str(&data).unwrap(),
                 }),
                 Transition::None => NestedTransition::None,
                 Transition::Final => NestedTransition::Final,
@@ -266,11 +252,11 @@ where
 }
 
 mod nested_flows {
-    use crate::Runnable;
+    use crate::build_runner;
 
-    use super::{GenericRunner, NestedFlow, Transition, Workflow, WorkflowError, WorkflowRunner};
+    use super::{NestedFlow, Transition, Workflow, WorkflowError, WorkflowRunner};
 
-    pub struct ParentFlow;
+    struct ParentFlow;
 
     #[derive(serde::Serialize, serde::Deserialize, Default)]
     pub struct ParentData {
@@ -280,21 +266,6 @@ mod nested_flows {
     impl From<NestedFlow> for ParentData {
         fn from(value: NestedFlow) -> Self {
             Self { child: Some(value) }
-        }
-    }
-
-    #[derive(Clone, serde::Serialize, serde::Deserialize)]
-    pub enum ChildFlow {
-        FlavorA,
-        FlavorB,
-    }
-
-    impl Runnable for ChildFlow {
-        fn get_runner(&self) -> Box<dyn WorkflowRunner> {
-            match self {
-                ChildFlow::FlavorA => Box::new(GenericRunner::<_, _, _, FlavorA>::new()),
-                ChildFlow::FlavorB => todo!(),
-            }
         }
     }
 
@@ -343,7 +314,6 @@ mod nested_flows {
                         ParentState::WaitingChild,
                         ParentData {
                             child: Some(NestedFlow::new(
-                                ChildFlow::FlavorA,
                                 FlavorAState::Initial,
                                 FlavorAData { counter: 4 },
                             )),
@@ -351,16 +321,15 @@ mod nested_flows {
                     ))
                 }
                 ParentState::WaitingChild => {
-                    let nested = data.child.as_ref().unwrap();
-                    let result = nested.step::<ChildFlow>()?;
-                    Ok(result.into())
+                    let runner = build_runner::<FlavorA>();
+                    Ok(data.child.as_ref().unwrap().step(runner.as_ref())?.into())
                 }
             }
         }
     }
 
     pub fn get_runner() -> Box<dyn WorkflowRunner> {
-        Box::new(GenericRunner::<_, _, _, ParentFlow>::new())
+        build_runner::<ParentFlow>()
     }
 
     #[derive(serde::Serialize, serde::Deserialize)]
