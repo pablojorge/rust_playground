@@ -298,20 +298,24 @@ where
 }
 
 mod nested_flows {
-    use crate::build_runner;
-
-    use super::{NestedFlow, Transition, Workflow, WorkflowError, WorkflowRunner};
+    use super::{NestedFlow, Transition, Workflow, WorkflowError, WorkflowRunner, build_runner};
 
     struct ParentFlow;
 
-    #[derive(serde::Serialize, serde::Deserialize, Default)]
-    pub struct ParentData {
-        pub child: Option<NestedFlow>,
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub enum ParentData {
+        ChildFlow(NestedFlow),
+    }
+
+    impl Default for ParentData {
+        fn default() -> Self {
+            ParentData::ChildFlow(Default::default())
+        }
     }
 
     impl From<NestedFlow> for ParentData {
         fn from(value: NestedFlow) -> Self {
-            Self { child: Some(value) }
+            ParentData::ChildFlow(value)
         }
     }
 
@@ -353,22 +357,20 @@ mod nested_flows {
             state: &Self::State,
             data: &Self::Data,
         ) -> Result<Transition<Self::State, Self::Data>, Self::Error> {
-            match state {
-                ParentState::Initial => {
+            match (state, data) {
+                (ParentState::Initial, _) => {
                     println!("Starting nested flow FlavorA");
                     Ok(Transition::Both(
                         ParentState::WaitingChild,
-                        ParentData {
-                            child: Some(NestedFlow::new(
-                                FlavorAState::Initial,
-                                FlavorAData { counter: 4 },
-                            )?),
-                        },
+                        ParentData::ChildFlow(NestedFlow::new(
+                            FlavorAState::Initial,
+                            FlavorAData { counter: 4 },
+                        )?),
                     ))
                 }
-                ParentState::WaitingChild => {
+                (ParentState::WaitingChild, ParentData::ChildFlow(flow)) => {
                     let runner = build_runner::<FlavorA>();
-                    Ok(data.child.as_ref().unwrap().step(runner.as_ref())?.into())
+                    Ok(flow.step(runner.as_ref())?.into())
                 }
             }
         }
