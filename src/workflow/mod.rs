@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 pub mod registry;
 
 pub enum Transition<S, O> {
-    Next(S),
     None,
+    Next(S),
     Final(O),
 }
 
@@ -126,8 +126,8 @@ where
 
         // Translate outcome:
         match result {
-            Transition::Next(s) => Ok(Transition::Next(PersistedValue::store(s)?)),
             Transition::None => Ok(Transition::None),
+            Transition::Next(s) => Ok(Transition::Next(PersistedValue::store(s)?)),
             Transition::Final(o) => Ok(Transition::Final(PersistedValue::store(o)?)),
         }
     }

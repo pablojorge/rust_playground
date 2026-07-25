@@ -1,5 +1,5 @@
 use crate::workflow::{
-    Transition, Workflow, WorkflowRunner, build_runner, registry::PersistedWorkflow,
+    Transition, Workflow, WorkflowError, WorkflowRunner, build_runner, registry::PersistedWorkflow,
 };
 
 struct Deallocation {
@@ -8,15 +8,34 @@ struct Deallocation {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct DeallocationParams {
-    pub asset: String,
+    pub asset: Asset,
     pub amount: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum DeallocationState {
     Initial,
-    WaitingAsset(PersistedWorkflow),
+    WaitingAsset(Asset, PersistedWorkflow),
     Done,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub enum Asset {
+    Solana,
+}
+
+impl Asset {
+    fn runner(&self) -> Box<dyn WorkflowRunner> {
+        match self {
+            Asset::Solana => build_runner::<SolDealloc>(),
+        }
+    }
+
+    fn init_flow(&self, amount: String) -> Result<PersistedWorkflow, WorkflowError> {
+        match self {
+            Asset::Solana => SolDealloc::init_flow(amount),
+        }
+    }
 }
 
 impl Workflow for Deallocation {
@@ -37,22 +56,22 @@ impl Workflow for Deallocation {
             DeallocationState::Initial => {
                 println!("Starting nested flow SolDealloc");
                 Ok(Transition::Next(DeallocationState::WaitingAsset(
-                    PersistedWorkflow::new(
-                        SolDeallocParams {
-                            amount: self.params.amount.clone(),
-                        },
-                        SolDeallocState::Initial,
-                    )?,
+                    self.params.asset.clone(),
+                    self.params.asset.init_flow(self.params.amount.clone())?,
                 )))
             }
-            DeallocationState::WaitingAsset(flow) => {
-                let runner = build_runner::<SolDealloc>();
+            DeallocationState::WaitingAsset(asset, flow) => {
+                println!("Waiting for child asset...");
+                let runner = asset.runner();
                 let transition = flow.step(runner.as_ref())?;
                 Ok(match transition {
-                    Transition::Next(next_state) => Transition::Next(
-                        DeallocationState::WaitingAsset(flow.clone().with_state(next_state)?),
-                    ),
                     Transition::None => Transition::None,
+                    Transition::Next(next_state) => {
+                        Transition::Next(DeallocationState::WaitingAsset(
+                            asset.clone(),
+                            flow.clone().with_state(next_state)?,
+                        ))
+                    }
                     Transition::Final(_) => Transition::Next(DeallocationState::Done),
                 })
             }
@@ -82,6 +101,15 @@ enum SolDeallocState {
 
 struct SolDealloc {
     _params: SolDeallocParams,
+}
+
+impl SolDealloc {
+    fn init_flow(amount: String) -> Result<PersistedWorkflow, WorkflowError> {
+        Ok(PersistedWorkflow::new(
+            SolDeallocParams { amount },
+            SolDeallocState::Initial,
+        )?)
+    }
 }
 
 impl Workflow for SolDealloc {

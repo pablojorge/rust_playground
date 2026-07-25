@@ -14,7 +14,7 @@ fn main() {
         "deallocation".to_string(),
         PersistedWorkflow::new(
             flows::deallocation::DeallocationParams {
-                asset: "SOL".to_string(),
+                asset: flows::deallocation::Asset::Solana,
                 amount: "45.123".to_string(),
             },
             flows::deallocation::DeallocationState::Initial,

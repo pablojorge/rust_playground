@@ -39,11 +39,8 @@ impl PersistedWorkflow {
         })
     }
 
-    pub fn with_state<S: WorkflowState>(self, state: S) -> Result<Self, WorkflowError> {
-        Ok(Self {
-            state: PersistedValue::store(state)?,
-            ..self
-        })
+    pub fn with_state(self, state: PersistedValue) -> Result<Self, WorkflowError> {
+        Ok(Self { state, ..self })
     }
 
     pub fn step(
@@ -53,11 +50,11 @@ impl PersistedWorkflow {
         let transition = runner.step(&self.params, &self.state);
 
         match &transition {
+            Ok(Transition::None) => {
+                println!("[-] No transition")
+            }
             Ok(Transition::Next(next_state)) => {
                 println!("[+] Transition from {} to {}", self.state, next_state);
-            }
-            Ok(Transition::None) => {
-                println!("[-] State and data remain unchanged")
             }
             Ok(Transition::Final(output)) => {
                 println!("[-] Obtained output: {output}");
@@ -69,12 +66,6 @@ impl PersistedWorkflow {
 
         transition
     }
-}
-
-pub enum PersistedTransition<O> {
-    Next(PersistedWorkflow),
-    None,
-    Final(O),
 }
 
 pub struct WorkflowsProcessor {
@@ -111,21 +102,21 @@ impl WorkflowsProcessor {
             }
 
             println!("\nFlow {id} is NOT finished, processing");
+
             let Some(runner) = self.registry.registry.get(key.as_str()) else {
                 panic!("No runner registered for {}", key);
             };
+
             println!("[.] Params: {}, processing...", flow.params);
+
             match flow.step(runner.as_ref()) {
+                Ok(Transition::None) => {}
                 Ok(Transition::Next(next_state)) => {
                     flow.state = next_state;
                 }
-                Ok(Transition::None) => {}
-                Ok(Transition::Final(output)) => match PersistedValue::store(output) {
-                    Ok(stored) => flow.output = Some(stored),
-                    Err(e) => {
-                        println!("[!] Error storing output: {:?}", e);
-                    }
-                },
+                Ok(Transition::Final(output)) => {
+                    flow.output = Some(output);
+                }
                 Err(e) => {
                     println!("[!] Error processing {:?}", e)
                 }
