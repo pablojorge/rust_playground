@@ -266,20 +266,6 @@ impl NestedFlow {
     }
 }
 
-impl<S, D> From<NestedTransition> for Transition<S, D>
-where
-    S: WorkflowState,
-    D: WorkflowData + From<NestedFlow>,
-{
-    fn from(value: NestedTransition) -> Self {
-        match value {
-            NestedTransition::Next(nested) => Transition::Data(D::from(nested)),
-            NestedTransition::None => Transition::None,
-            NestedTransition::Final => Transition::Final,
-        }
-    }
-}
-
 mod nested_flows {
     use super::{NestedFlow, Transition, Workflow, WorkflowRunner, build_runner};
 
@@ -287,18 +273,12 @@ mod nested_flows {
 
     #[derive(serde::Serialize, serde::Deserialize)]
     pub enum ParentData {
-        ChildFlow(NestedFlow),
+        ChildData(NestedFlow),
     }
 
     impl Default for ParentData {
         fn default() -> Self {
-            ParentData::ChildFlow(Default::default())
-        }
-    }
-
-    impl From<NestedFlow> for ParentData {
-        fn from(value: NestedFlow) -> Self {
-            ParentData::ChildFlow(value)
+            ParentData::ChildData(Default::default())
         }
     }
 
@@ -306,6 +286,7 @@ mod nested_flows {
     pub enum ParentState {
         Initial,
         WaitingChild,
+        Done,
     }
 
     impl Workflow for ParentFlow {
@@ -327,15 +308,25 @@ mod nested_flows {
                     println!("Starting nested flow FlavorA");
                     Ok(Transition::Both(
                         ParentState::WaitingChild,
-                        ParentData::ChildFlow(NestedFlow::new(
+                        ParentData::ChildData(NestedFlow::new(
                             FlavorAState::Initial,
                             FlavorAData { counter: 4 },
                         )?),
                     ))
                 }
-                (ParentState::WaitingChild, ParentData::ChildFlow(flow)) => {
+                (ParentState::WaitingChild, ParentData::ChildData(flow)) => {
                     let runner = build_runner::<FlavorA>();
-                    Ok(flow.step(runner.as_ref())?.into())
+                    Ok(match flow.step(runner.as_ref())? {
+                        crate::NestedTransition::Next(nested_flow) => {
+                            Transition::Data(ParentData::ChildData(nested_flow))
+                        }
+                        crate::NestedTransition::None => Transition::None,
+                        crate::NestedTransition::Final => Transition::State(ParentState::Done),
+                    })
+                }
+                (ParentState::Done, _) => {
+                    println!("Child flow finished!");
+                    Ok(Transition::Final)
                 }
             }
         }
