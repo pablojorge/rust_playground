@@ -21,9 +21,8 @@ impl RunnerRegistry {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct PersistedWorkflow {
-    id: u32,
-    flow: String,
     params: PersistedValue,
     state: PersistedValue,
     data: PersistedValue,
@@ -32,25 +31,73 @@ pub struct PersistedWorkflow {
 
 impl PersistedWorkflow {
     pub fn new<P: WorkflowParams, S: WorkflowState, D: WorkflowData>(
-        flow: String,
         params: P,
         state: S,
         data: D,
     ) -> Result<Self, WorkflowError> {
         Ok(Self {
-            id: 0,
-            flow,
             params: PersistedValue::store(params)?,
             state: PersistedValue::store(state)?,
             data: PersistedValue::store(data)?,
             output: None,
         })
     }
+
+    pub fn with_state<S: WorkflowState>(self, state: S) -> Result<Self, WorkflowError> {
+        Ok(Self {
+            state: PersistedValue::store(state)?,
+            ..self
+        })
+    }
+
+    pub fn with_data<D: WorkflowData>(self, data: D) -> Result<Self, WorkflowError> {
+        Ok(Self {
+            data: PersistedValue::store(data)?,
+            ..self
+        })
+    }
+
+    pub fn step(
+        &self,
+        runner: &dyn WorkflowRunner,
+    ) -> Result<Transition<PersistedValue, PersistedValue, PersistedValue>, WorkflowError> {
+        let transition = runner.step(&self.params, &self.state, &self.data);
+
+        match &transition {
+            Ok(Transition::State(next_state)) => {
+                println!("[+] Transition from state {} to {}", self.state, next_state);
+            }
+            Ok(Transition::Data(new_data)) => {
+                println!("[+] Data updated from {} to {}", self.data, new_data);
+            }
+            Ok(Transition::Both(next_state, new_data)) => {
+                println!("[+] Transition from state {} to {}", self.state, next_state);
+                println!("[+] Data updated from {} to {}", self.data, new_data);
+            }
+            Ok(Transition::None) => {
+                println!("[-] State and data remain unchanged")
+            }
+            Ok(Transition::Final(output)) => {
+                println!("[-] Obtained output: {output}");
+            }
+            Err(e) => {
+                println!("[!] Error processing {:?}", e)
+            }
+        }
+
+        transition
+    }
+}
+
+pub enum PersistedTransition<O> {
+    Next(PersistedWorkflow),
+    None,
+    Final(O),
 }
 
 pub struct WorkflowsProcessor {
     registry: RunnerRegistry,
-    store: HashMap<u32, PersistedWorkflow>,
+    store: HashMap<u32, (String, PersistedWorkflow)>,
 }
 
 impl WorkflowsProcessor {
@@ -61,54 +108,49 @@ impl WorkflowsProcessor {
         }
     }
 
-    pub fn add(&mut self, flow: PersistedWorkflow) {
-        self.store.insert(flow.id, flow);
+    pub fn add(&mut self, id: u32, key: String, flow: PersistedWorkflow) {
+        self.store.insert(id, (key, flow));
     }
 
     // Return true if there's at least one pending item
     pub fn process(&mut self) -> bool {
-        if self.store.iter().all(|(_, flow)| flow.output.is_some()) {
+        if self
+            .store
+            .iter()
+            .all(|(_, (_, flow))| flow.output.is_some())
+        {
             return false;
         }
 
-        for (id, flow) in self.store.iter_mut() {
+        for (id, (key, flow)) in self.store.iter_mut() {
             if flow.output.is_some() {
                 println!("Flow {id} is finished, skipping");
                 continue;
             }
 
             println!("\nFlow {id} is NOT finished, processing");
-            let Some(runner) = self.registry.registry.get(&flow.flow) else {
-                panic!("No runner registered for {}", flow.flow);
+            let Some(runner) = self.registry.registry.get(key.as_str()) else {
+                panic!("No runner registered for {}", key);
             };
             println!("[.] Params: {}, processing...", flow.params);
-            match runner.step(&flow.params, &flow.state, &flow.data) {
+            match flow.step(runner.as_ref()) {
                 Ok(Transition::State(next_state)) => {
-                    println!("[+] Transition from state {} to {}", flow.state, next_state);
                     flow.state = next_state;
                 }
                 Ok(Transition::Data(new_data)) => {
-                    println!("[+] Data updated from {} to {}", flow.data, new_data);
                     flow.data = new_data;
                 }
                 Ok(Transition::Both(next_state, new_data)) => {
-                    println!("[+] Transition from state {} to {}", flow.state, next_state);
-                    println!("[+] Data updated from {} to {}", flow.data, new_data);
                     flow.state = next_state;
                     flow.data = new_data;
                 }
-                Ok(Transition::None) => {
-                    println!("[-] State and data remain unchanged")
-                }
-                Ok(Transition::Final(output)) => {
-                    println!("[-] Reached final state, leaving...");
-                    match PersistedValue::store(output) {
-                        Ok(stored) => flow.output = Some(stored),
-                        Err(e) => {
-                            println!("[!] Error storing output: {:?}", e);
-                        }
+                Ok(Transition::None) => {}
+                Ok(Transition::Final(output)) => match PersistedValue::store(output) {
+                    Ok(stored) => flow.output = Some(stored),
+                    Err(e) => {
+                        println!("[!] Error storing output: {:?}", e);
                     }
-                }
+                },
                 Err(e) => {
                     println!("[!] Error processing {:?}", e)
                 }

@@ -1,6 +1,7 @@
+use anyhow::anyhow;
+
 use crate::workflow::{
-    Transition, Workflow, WorkflowRunner, build_runner,
-    nested::{NestedFlow, NestedTransition},
+    Transition, Workflow, WorkflowRunner, build_runner, registry::PersistedWorkflow,
 };
 
 struct Deallocation {
@@ -15,7 +16,7 @@ pub struct DeallocationParams {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum DeallocationData {
-    AssetFlow(NestedFlow),
+    AssetFlow(Option<PersistedWorkflow>),
 }
 
 impl Default for DeallocationData {
@@ -52,24 +53,36 @@ impl Workflow for Deallocation {
                 println!("Starting nested flow SolDealloc");
                 Ok(Transition::Both(
                     DeallocationState::WaitingAsset,
-                    DeallocationData::AssetFlow(NestedFlow::new(
+                    DeallocationData::AssetFlow(Some(PersistedWorkflow::new(
                         SolDeallocParams {
                             amount: self.params.amount.clone(),
                         },
                         SolDeallocState::Initial,
                         SolDeallocData { counter: 4 },
-                    )?),
+                    )?)),
                 ))
             }
-            (DeallocationState::WaitingAsset, DeallocationData::AssetFlow(flow)) => {
+            (DeallocationState::WaitingAsset, DeallocationData::AssetFlow(Some(flow))) => {
                 let runner = build_runner::<SolDealloc>();
-                Ok(match flow.step(runner.as_ref())? {
-                    NestedTransition::Next(nested_flow) => {
-                        Transition::Data(DeallocationData::AssetFlow(nested_flow))
+                let transition = flow.step(runner.as_ref())?;
+                Ok(match transition {
+                    Transition::State(next_state) => Transition::Data(DeallocationData::AssetFlow(
+                        Some(flow.clone().with_state(next_state)?),
+                    )),
+                    Transition::Data(new_data) => Transition::Data(DeallocationData::AssetFlow(
+                        Some(flow.clone().with_data(new_data)?),
+                    )),
+                    Transition::Both(next_state, new_data) => {
+                        Transition::Data(DeallocationData::AssetFlow(Some(
+                            flow.clone().with_state(next_state)?.with_data(new_data)?,
+                        )))
                     }
-                    NestedTransition::None => Transition::None,
-                    NestedTransition::Final(()) => Transition::State(DeallocationState::Done),
+                    Transition::None => Transition::None,
+                    Transition::Final(_) => Transition::State(DeallocationState::Done),
                 })
+            }
+            (DeallocationState::WaitingAsset, DeallocationData::AssetFlow(None)) => {
+                Err(anyhow!("Missing asset flow"))
             }
             (DeallocationState::Done, _) => {
                 println!("Asset flow finished!");

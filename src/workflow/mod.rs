@@ -2,7 +2,6 @@ use std::{fmt::Display, marker::PhantomData};
 
 use serde::{Deserialize, Serialize};
 
-pub mod nested;
 pub mod registry;
 
 pub enum Transition<S, D, O> {
@@ -79,7 +78,7 @@ pub trait WorkflowRunner {
     ) -> Result<Transition<PersistedValue, PersistedValue, PersistedValue>, WorkflowError>;
 }
 
-struct GenericRunner<
+struct PersistedRunner<
     P: WorkflowParams,
     S: WorkflowState,
     D: WorkflowData,
@@ -102,7 +101,7 @@ impl<
     O: WorkflowOutput,
     E: Into<WorkflowError>,
     W: Workflow<State = S, Data = D, Error = E>,
-> GenericRunner<P, S, D, O, E, W>
+> PersistedRunner<P, S, D, O, E, W>
 {
     fn new() -> Self {
         Self {
@@ -116,7 +115,7 @@ impl<
     }
 }
 
-impl<P, S, D, O, E, W> WorkflowRunner for GenericRunner<P, S, D, O, E, W>
+impl<P, S, D, O, E, W> WorkflowRunner for PersistedRunner<P, S, D, O, E, W>
 where
     P: WorkflowParams,
     S: WorkflowState,
@@ -155,5 +154,5 @@ where
 }
 
 pub fn build_runner<'a, W: Workflow + 'a>() -> Box<dyn WorkflowRunner + 'a> {
-    Box::new(GenericRunner::<_, _, _, _, _, W>::new())
+    Box::new(PersistedRunner::<_, _, _, _, _, W>::new())
 }

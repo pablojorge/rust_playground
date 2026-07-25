@@ -10,8 +10,9 @@ fn main() {
 
     let mut store = WorkflowsProcessor::new(runners);
     store.add(
+        1,
+        "deallocation".to_string(),
         PersistedWorkflow::new(
-            "deallocation".to_string(),
             flows::deallocation::DeallocationParams {
                 asset: "SOL".to_string(),
                 amount: "45.123".to_string(),
