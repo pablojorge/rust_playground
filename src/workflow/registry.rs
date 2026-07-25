@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::{
-    PersistedData, PersistedState, Transition, WorkflowData, WorkflowError, WorkflowRunner,
+    PersistedValue, Transition, WorkflowData, WorkflowError, WorkflowParams, WorkflowRunner,
     WorkflowState,
 };
 
@@ -24,23 +24,26 @@ impl RunnerRegistry {
 pub struct PersistedWorkflow {
     id: u32,
     flow: String,
-    state: PersistedState,
-    data: PersistedData,
-    finished: bool,
+    params: PersistedValue,
+    state: PersistedValue,
+    data: PersistedValue,
+    output: Option<PersistedValue>,
 }
 
 impl PersistedWorkflow {
-    pub fn new<S: WorkflowState, D: WorkflowData>(
+    pub fn new<P: WorkflowParams, S: WorkflowState, D: WorkflowData>(
         flow: String,
+        params: P,
         state: S,
         data: D,
     ) -> Result<Self, WorkflowError> {
         Ok(Self {
             id: 0,
             flow,
-            state: PersistedState::store(state)?,
-            data: PersistedData::store(data)?,
-            finished: false,
+            params: PersistedValue::store(params)?,
+            state: PersistedValue::store(state)?,
+            data: PersistedValue::store(data)?,
+            output: None,
         })
     }
 }
@@ -64,9 +67,12 @@ impl WorkflowsProcessor {
 
     // Return true if there's at least one pending item
     pub fn process(&mut self) -> bool {
-        let mut some_pending = false;
+        if self.store.iter().all(|(_, flow)| flow.output.is_some()) {
+            return false;
+        }
+
         for (id, flow) in self.store.iter_mut() {
-            if flow.finished {
+            if flow.output.is_some() {
                 println!("Flow {id} is finished, skipping");
                 continue;
             }
@@ -75,41 +81,40 @@ impl WorkflowsProcessor {
             let Some(runner) = self.registry.registry.get(&flow.flow) else {
                 panic!("No runner registered for {}", flow.flow);
             };
-            println!(
-                "[.] Current state: {}, current data: {}, processing...",
-                flow.state, flow.data
-            );
-            match runner.step(&flow.state, &flow.data) {
-                Ok(Transition::State(next)) => {
-                    println!("[+] Transition from state {} to {}", flow.state, next);
-                    flow.state = next;
+            println!("[.] Params: {}, processing...", flow.params);
+            match runner.step(&flow.params, &flow.state, &flow.data) {
+                Ok(Transition::State(next_state)) => {
+                    println!("[+] Transition from state {} to {}", flow.state, next_state);
+                    flow.state = next_state;
                 }
                 Ok(Transition::Data(new_data)) => {
                     println!("[+] Data updated from {} to {}", flow.data, new_data);
                     flow.data = new_data;
                 }
-                Ok(Transition::Both(next, new_data)) => {
-                    println!(
-                        "[+] State '{}' -> '{}', data: '{}' -> '{}'",
-                        flow.state, next, flow.data, new_data
-                    );
-                    flow.state = next;
+                Ok(Transition::Both(next_state, new_data)) => {
+                    println!("[+] Transition from state {} to {}", flow.state, next_state);
+                    println!("[+] Data updated from {} to {}", flow.data, new_data);
+                    flow.state = next_state;
                     flow.data = new_data;
                 }
                 Ok(Transition::None) => {
                     println!("[-] State and data remain unchanged")
                 }
-                Ok(Transition::Final) => {
+                Ok(Transition::Final(output)) => {
                     println!("[-] Reached final state, leaving...");
-                    flow.finished = true;
-                    continue;
+                    match PersistedValue::store(output) {
+                        Ok(stored) => flow.output = Some(stored),
+                        Err(e) => {
+                            println!("[!] Error storing output: {:?}", e);
+                        }
+                    }
                 }
                 Err(e) => {
                     println!("[!] Error processing {:?}", e)
                 }
             }
-            some_pending = true;
         }
-        some_pending
+
+        true
     }
 }

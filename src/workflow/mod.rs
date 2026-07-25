@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 pub mod nested;
 pub mod registry;
 
-pub enum Transition<S, D> {
+pub enum Transition<S, D, O> {
     State(S),
     Data(D),
     Both(S, D),
     None,
-    Final,
+    Final(O),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -21,35 +21,22 @@ pub enum WorkflowError {
     Json(#[from] serde_json::error::Error),
 }
 
+pub trait WorkflowParams: serde::Serialize + serde::de::DeserializeOwned {}
+impl<T> WorkflowParams for T where T: serde::Serialize + serde::de::DeserializeOwned {}
+
 pub trait WorkflowState: serde::Serialize + serde::de::DeserializeOwned {}
 impl<T> WorkflowState for T where T: serde::Serialize + serde::de::DeserializeOwned {}
 
 pub trait WorkflowData: serde::Serialize + serde::de::DeserializeOwned {}
 impl<T> WorkflowData for T where T: serde::Serialize + serde::de::DeserializeOwned {}
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct PersistedState(serde_json::Value);
-
-impl PersistedState {
-    fn store<S: WorkflowState>(state: S) -> Result<Self, WorkflowError> {
-        Ok(Self(serde_json::to_value(state)?))
-    }
-
-    fn load<S: WorkflowState>(&self) -> Result<S, WorkflowError> {
-        Ok(serde_json::from_value(self.0.clone())?)
-    }
-}
-
-impl Display for PersistedState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
+pub trait WorkflowOutput: serde::Serialize + serde::de::DeserializeOwned {}
+impl<T> WorkflowOutput for T where T: serde::Serialize + serde::de::DeserializeOwned {}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct PersistedData(serde_json::Value);
+pub struct PersistedValue(serde_json::Value);
 
-impl PersistedData {
+impl PersistedValue {
     fn store<S: WorkflowData>(data: S) -> Result<Self, WorkflowError> {
         Ok(Self(serde_json::to_value(data)?))
     }
@@ -59,56 +46,69 @@ impl PersistedData {
     }
 }
 
-impl Display for PersistedData {
+impl Display for PersistedValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
 pub trait Workflow {
+    type Params: WorkflowParams;
     type State: WorkflowState;
     type Data: WorkflowData;
+    type Output: WorkflowOutput;
     type Error: Into<WorkflowError>;
 
-    fn new() -> Self;
+    fn new(params: Self::Params) -> Result<Self, Self::Error>
+    where
+        Self: Sized;
 
     fn step(
         &self,
         state: &Self::State,
         data: &Self::Data,
-    ) -> Result<Transition<Self::State, Self::Data>, Self::Error>;
+    ) -> Result<Transition<Self::State, Self::Data, Self::Output>, Self::Error>;
 }
 
 pub trait WorkflowRunner {
     fn step(
         &self,
-        state: &PersistedState,
-        data: &PersistedData,
-    ) -> Result<Transition<PersistedState, PersistedData>, WorkflowError>;
+        params: &PersistedValue,
+        state: &PersistedValue,
+        data: &PersistedValue,
+    ) -> Result<Transition<PersistedValue, PersistedValue, PersistedValue>, WorkflowError>;
 }
 
 struct GenericRunner<
+    P: WorkflowParams,
     S: WorkflowState,
     D: WorkflowData,
+    O: WorkflowOutput,
     E: Into<WorkflowError>,
     W: Workflow<State = S, Data = D, Error = E>,
 > {
+    _params: PhantomData<P>,
     _state: PhantomData<S>,
+    _output: PhantomData<O>,
     _data: PhantomData<D>,
     _err: PhantomData<E>,
     _workflow: PhantomData<W>,
 }
 
 impl<
+    P: WorkflowParams,
     S: WorkflowState,
     D: WorkflowData,
+    O: WorkflowOutput,
     E: Into<WorkflowError>,
     W: Workflow<State = S, Data = D, Error = E>,
-> GenericRunner<S, D, E, W>
+> GenericRunner<P, S, D, O, E, W>
 {
     fn new() -> Self {
         Self {
+            _params: PhantomData,
             _state: PhantomData,
+            _output: PhantomData,
             _data: PhantomData,
             _err: PhantomData,
             _workflow: PhantomData,
@@ -116,40 +116,44 @@ impl<
     }
 }
 
-impl<S, D, E, W> WorkflowRunner for GenericRunner<S, D, E, W>
+impl<P, S, D, O, E, W> WorkflowRunner for GenericRunner<P, S, D, O, E, W>
 where
+    P: WorkflowParams,
     S: WorkflowState,
     D: WorkflowData,
+    O: WorkflowOutput,
     E: Into<WorkflowError>,
-    W: Workflow<State = S, Data = D, Error = E>,
+    W: Workflow<Params = P, State = S, Data = D, Output = O, Error = E>,
 {
     fn step(
         &self,
-        state: &PersistedState,
-        data: &PersistedData,
-    ) -> Result<Transition<PersistedState, PersistedData>, WorkflowError> {
+        params: &PersistedValue,
+        state: &PersistedValue,
+        data: &PersistedValue,
+    ) -> Result<Transition<PersistedValue, PersistedValue, PersistedValue>, WorkflowError> {
         // Deserialize state and data
+        let params: P = params.load()?;
         let state: S = state.load()?;
         let data: D = data.load()?;
 
         // Instantiate and run:
-        let workflow = W::new();
+        let workflow = W::new(params).map_err(|e| e.into())?;
         let result = workflow.step(&state, &data).map_err(|e| e.into())?;
 
         // Translate outcome:
         match result {
-            Transition::State(s) => Ok(Transition::State(PersistedState::store(s)?)),
-            Transition::Data(d) => Ok(Transition::Data(PersistedData::store(d)?)),
+            Transition::State(s) => Ok(Transition::State(PersistedValue::store(s)?)),
+            Transition::Data(d) => Ok(Transition::Data(PersistedValue::store(d)?)),
             Transition::Both(s, d) => Ok(Transition::Both(
-                PersistedState::store(s)?,
-                PersistedData::store(d)?,
+                PersistedValue::store(s)?,
+                PersistedValue::store(d)?,
             )),
             Transition::None => Ok(Transition::None),
-            Transition::Final => Ok(Transition::Final),
+            Transition::Final(o) => Ok(Transition::Final(PersistedValue::store(o)?)),
         }
     }
 }
 
 pub fn build_runner<'a, W: Workflow + 'a>() -> Box<dyn WorkflowRunner + 'a> {
-    Box::new(GenericRunner::<_, _, _, W>::new())
+    Box::new(GenericRunner::<_, _, _, _, _, W>::new())
 }
