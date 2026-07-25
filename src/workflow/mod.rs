@@ -4,10 +4,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod registry;
 
-pub enum Transition<S, D, O> {
-    State(S),
-    Data(D),
-    Both(S, D),
+pub enum Transition<S, O> {
+    Next(S),
     None,
     Final(O),
 }
@@ -26,9 +24,6 @@ impl<T> WorkflowParams for T where T: serde::Serialize + serde::de::DeserializeO
 pub trait WorkflowState: serde::Serialize + serde::de::DeserializeOwned {}
 impl<T> WorkflowState for T where T: serde::Serialize + serde::de::DeserializeOwned {}
 
-pub trait WorkflowData: serde::Serialize + serde::de::DeserializeOwned {}
-impl<T> WorkflowData for T where T: serde::Serialize + serde::de::DeserializeOwned {}
-
 pub trait WorkflowOutput: serde::Serialize + serde::de::DeserializeOwned {}
 impl<T> WorkflowOutput for T where T: serde::Serialize + serde::de::DeserializeOwned {}
 
@@ -36,11 +31,11 @@ impl<T> WorkflowOutput for T where T: serde::Serialize + serde::de::DeserializeO
 pub struct PersistedValue(serde_json::Value);
 
 impl PersistedValue {
-    fn store<S: WorkflowData>(data: S) -> Result<Self, WorkflowError> {
+    fn store<S: serde::Serialize>(data: S) -> Result<Self, WorkflowError> {
         Ok(Self(serde_json::to_value(data)?))
     }
 
-    fn load<S: WorkflowData>(&self) -> Result<S, WorkflowError> {
+    fn load<S: serde::de::DeserializeOwned>(&self) -> Result<S, WorkflowError> {
         Ok(serde_json::from_value(self.0.clone())?)
     }
 }
@@ -54,7 +49,6 @@ impl Display for PersistedValue {
 pub trait Workflow {
     type Params: WorkflowParams;
     type State: WorkflowState;
-    type Data: WorkflowData;
     type Output: WorkflowOutput;
     type Error: Into<WorkflowError>;
 
@@ -65,8 +59,7 @@ pub trait Workflow {
     fn step(
         &self,
         state: &Self::State,
-        data: &Self::Data,
-    ) -> Result<Transition<Self::State, Self::Data, Self::Output>, Self::Error>;
+    ) -> Result<Transition<Self::State, Self::Output>, Self::Error>;
 }
 
 pub trait WorkflowRunner {
@@ -74,22 +67,19 @@ pub trait WorkflowRunner {
         &self,
         params: &PersistedValue,
         state: &PersistedValue,
-        data: &PersistedValue,
-    ) -> Result<Transition<PersistedValue, PersistedValue, PersistedValue>, WorkflowError>;
+    ) -> Result<Transition<PersistedValue, PersistedValue>, WorkflowError>;
 }
 
 struct PersistedRunner<
     P: WorkflowParams,
     S: WorkflowState,
-    D: WorkflowData,
     O: WorkflowOutput,
     E: Into<WorkflowError>,
-    W: Workflow<State = S, Data = D, Error = E>,
+    W: Workflow<State = S, Error = E>,
 > {
     _params: PhantomData<P>,
     _state: PhantomData<S>,
     _output: PhantomData<O>,
-    _data: PhantomData<D>,
     _err: PhantomData<E>,
     _workflow: PhantomData<W>,
 }
@@ -97,56 +87,46 @@ struct PersistedRunner<
 impl<
     P: WorkflowParams,
     S: WorkflowState,
-    D: WorkflowData,
     O: WorkflowOutput,
     E: Into<WorkflowError>,
-    W: Workflow<State = S, Data = D, Error = E>,
-> PersistedRunner<P, S, D, O, E, W>
+    W: Workflow<State = S, Error = E>,
+> PersistedRunner<P, S, O, E, W>
 {
     fn new() -> Self {
         Self {
             _params: PhantomData,
             _state: PhantomData,
             _output: PhantomData,
-            _data: PhantomData,
             _err: PhantomData,
             _workflow: PhantomData,
         }
     }
 }
 
-impl<P, S, D, O, E, W> WorkflowRunner for PersistedRunner<P, S, D, O, E, W>
+impl<P, S, O, E, W> WorkflowRunner for PersistedRunner<P, S, O, E, W>
 where
     P: WorkflowParams,
     S: WorkflowState,
-    D: WorkflowData,
     O: WorkflowOutput,
     E: Into<WorkflowError>,
-    W: Workflow<Params = P, State = S, Data = D, Output = O, Error = E>,
+    W: Workflow<Params = P, State = S, Output = O, Error = E>,
 {
     fn step(
         &self,
         params: &PersistedValue,
         state: &PersistedValue,
-        data: &PersistedValue,
-    ) -> Result<Transition<PersistedValue, PersistedValue, PersistedValue>, WorkflowError> {
+    ) -> Result<Transition<PersistedValue, PersistedValue>, WorkflowError> {
         // Deserialize state and data
         let params: P = params.load()?;
         let state: S = state.load()?;
-        let data: D = data.load()?;
 
         // Instantiate and run:
         let workflow = W::new(params).map_err(|e| e.into())?;
-        let result = workflow.step(&state, &data).map_err(|e| e.into())?;
+        let result = workflow.step(&state).map_err(|e| e.into())?;
 
         // Translate outcome:
         match result {
-            Transition::State(s) => Ok(Transition::State(PersistedValue::store(s)?)),
-            Transition::Data(d) => Ok(Transition::Data(PersistedValue::store(d)?)),
-            Transition::Both(s, d) => Ok(Transition::Both(
-                PersistedValue::store(s)?,
-                PersistedValue::store(d)?,
-            )),
+            Transition::Next(s) => Ok(Transition::Next(PersistedValue::store(s)?)),
             Transition::None => Ok(Transition::None),
             Transition::Final(o) => Ok(Transition::Final(PersistedValue::store(o)?)),
         }
@@ -154,5 +134,5 @@ where
 }
 
 pub fn build_runner<'a, W: Workflow + 'a>() -> Box<dyn WorkflowRunner + 'a> {
-    Box::new(PersistedRunner::<_, _, _, _, _, W>::new())
+    Box::new(PersistedRunner::<_, _, _, _, W>::new())
 }

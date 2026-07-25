@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use super::{
-    PersistedValue, Transition, WorkflowData, WorkflowError, WorkflowParams, WorkflowRunner,
-    WorkflowState,
+    PersistedValue, Transition, WorkflowError, WorkflowParams, WorkflowRunner, WorkflowState,
 };
 
 pub struct RunnerRegistry {
@@ -25,20 +24,17 @@ impl RunnerRegistry {
 pub struct PersistedWorkflow {
     params: PersistedValue,
     state: PersistedValue,
-    data: PersistedValue,
     output: Option<PersistedValue>,
 }
 
 impl PersistedWorkflow {
-    pub fn new<P: WorkflowParams, S: WorkflowState, D: WorkflowData>(
+    pub fn new<P: WorkflowParams, S: WorkflowState>(
         params: P,
         state: S,
-        data: D,
     ) -> Result<Self, WorkflowError> {
         Ok(Self {
             params: PersistedValue::store(params)?,
             state: PersistedValue::store(state)?,
-            data: PersistedValue::store(data)?,
             output: None,
         })
     }
@@ -50,29 +46,15 @@ impl PersistedWorkflow {
         })
     }
 
-    pub fn with_data<D: WorkflowData>(self, data: D) -> Result<Self, WorkflowError> {
-        Ok(Self {
-            data: PersistedValue::store(data)?,
-            ..self
-        })
-    }
-
     pub fn step(
         &self,
         runner: &dyn WorkflowRunner,
-    ) -> Result<Transition<PersistedValue, PersistedValue, PersistedValue>, WorkflowError> {
-        let transition = runner.step(&self.params, &self.state, &self.data);
+    ) -> Result<Transition<PersistedValue, PersistedValue>, WorkflowError> {
+        let transition = runner.step(&self.params, &self.state);
 
         match &transition {
-            Ok(Transition::State(next_state)) => {
-                println!("[+] Transition from state {} to {}", self.state, next_state);
-            }
-            Ok(Transition::Data(new_data)) => {
-                println!("[+] Data updated from {} to {}", self.data, new_data);
-            }
-            Ok(Transition::Both(next_state, new_data)) => {
-                println!("[+] Transition from state {} to {}", self.state, next_state);
-                println!("[+] Data updated from {} to {}", self.data, new_data);
+            Ok(Transition::Next(next_state)) => {
+                println!("[+] Transition from {} to {}", self.state, next_state);
             }
             Ok(Transition::None) => {
                 println!("[-] State and data remain unchanged")
@@ -134,15 +116,8 @@ impl WorkflowsProcessor {
             };
             println!("[.] Params: {}, processing...", flow.params);
             match flow.step(runner.as_ref()) {
-                Ok(Transition::State(next_state)) => {
+                Ok(Transition::Next(next_state)) => {
                     flow.state = next_state;
-                }
-                Ok(Transition::Data(new_data)) => {
-                    flow.data = new_data;
-                }
-                Ok(Transition::Both(next_state, new_data)) => {
-                    flow.state = next_state;
-                    flow.data = new_data;
                 }
                 Ok(Transition::None) => {}
                 Ok(Transition::Final(output)) => match PersistedValue::store(output) {

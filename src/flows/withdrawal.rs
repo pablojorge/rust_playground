@@ -10,25 +10,18 @@ pub struct Params {
     pub amount: String,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct Data {
-    pub counter: u32,
-    pub raw_tx: Option<String>,
-}
-
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum State {
     Initial,
-    WaitingApproval,
-    NotBroadcasted,
-    WaitingConfirmation,
+    WaitingApproval(u32),
+    NotBroadcasted(String),
+    WaitingConfirmation(u32),
 }
 
 impl Workflow for Withdrawal {
     type Params = Params;
     type State = State;
     type Output = ();
-    type Data = Data;
     type Error = anyhow::Error;
 
     fn new(params: Self::Params) -> Result<Self, Self::Error> {
@@ -38,52 +31,29 @@ impl Workflow for Withdrawal {
     fn step(
         &self,
         state: &Self::State,
-        data: &Self::Data,
-    ) -> Result<Transition<Self::State, Self::Data, Self::Output>, Self::Error> {
+    ) -> Result<Transition<Self::State, Self::Output>, Self::Error> {
         match state {
             State::Initial => {
                 self.request_approval();
-                Ok(Transition::Both(
-                    State::WaitingApproval,
-                    Data {
-                        counter: 5,
-                        ..data.clone()
-                    },
-                ))
+                Ok(Transition::Next(State::WaitingApproval(5)))
             }
-            State::WaitingApproval => {
-                if data.counter > 0 {
-                    Ok(Transition::Data(Data {
-                        counter: data.counter - 1,
-                        ..data.clone()
-                    }))
+            State::WaitingApproval(counter) => {
+                if *counter > 0 {
+                    Ok(Transition::Next(State::WaitingApproval(counter - 1)))
                 } else {
                     self.approve_request();
-                    Ok(Transition::Both(
-                        State::NotBroadcasted,
-                        Data {
-                            raw_tx: Some("raw_tx".to_string()),
-                            ..data.clone()
-                        },
-                    ))
+                    Ok(Transition::Next(State::NotBroadcasted(
+                        "raw_tx".to_string(),
+                    )))
                 }
             }
-            State::NotBroadcasted => {
-                println!("Broadcasting tx...");
-                Ok(Transition::Both(
-                    State::WaitingConfirmation,
-                    Data {
-                        counter: 5,
-                        ..data.clone()
-                    },
-                ))
+            State::NotBroadcasted(raw_tx) => {
+                println!("Broadcasting tx '{raw_tx}'...");
+                Ok(Transition::Next(State::WaitingConfirmation(5)))
             }
-            State::WaitingConfirmation => {
-                if data.counter > 0 {
-                    Ok(Transition::Data(Data {
-                        counter: data.counter - 1,
-                        ..data.clone()
-                    }))
+            State::WaitingConfirmation(counter) => {
+                if *counter > 0 {
+                    Ok(Transition::Next(State::WaitingConfirmation(counter - 1)))
                 } else {
                     println!("Withdrawal confirmed, leaving...");
                     Ok(Transition::Final(()))

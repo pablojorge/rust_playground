@@ -18,7 +18,6 @@ fn main() {
                 amount: "45.123".to_string(),
             },
             flows::deallocation::DeallocationState::Initial,
-            flows::deallocation::DeallocationData::default(),
         )
         .unwrap(),
     );
