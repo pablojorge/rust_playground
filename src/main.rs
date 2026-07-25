@@ -10,13 +10,12 @@ enum Transition<S, D> {
     Final,
 }
 
-#[derive(Debug)]
-struct WorkflowError(String);
-
-impl ToString for WorkflowError {
-    fn to_string(&self) -> String {
-        self.0.clone()
-    }
+#[derive(Debug, thiserror::Error)]
+enum WorkflowError {
+    #[error("Anyhow error: {0}")]
+    Anyhow(#[from] anyhow::Error),
+    #[error("Json serialization error")]
+    Json(#[from] serde_json::error::Error),
 }
 
 trait WorkflowState: serde::Serialize + serde::de::DeserializeOwned {}
@@ -29,14 +28,12 @@ impl<T> WorkflowData for T where T: serde::Serialize + serde::de::DeserializeOwn
 struct PersistedState(serde_json::Value);
 
 impl PersistedState {
-    fn serialize<S: WorkflowState>(state: S) -> Result<Self, WorkflowError> {
-        Ok(Self(
-            serde_json::to_value(state).map_err(|e| WorkflowError(e.to_string()))?,
-        ))
+    fn store<S: WorkflowState>(state: S) -> Result<Self, WorkflowError> {
+        Ok(Self(serde_json::to_value(state)?))
     }
 
-    fn deserialize<S: WorkflowState>(&self) -> Result<S, WorkflowError> {
-        serde_json::from_value(self.0.clone()).map_err(|e| WorkflowError(e.to_string()))
+    fn load<S: WorkflowState>(&self) -> Result<S, WorkflowError> {
+        Ok(serde_json::from_value(self.0.clone())?)
     }
 }
 
@@ -50,14 +47,12 @@ impl Display for PersistedState {
 struct PersistedData(serde_json::Value);
 
 impl PersistedData {
-    fn serialize<S: WorkflowData>(data: S) -> Result<Self, WorkflowError> {
-        Ok(Self(
-            serde_json::to_value(data).map_err(|e| WorkflowError(e.to_string()))?,
-        ))
+    fn store<S: WorkflowData>(data: S) -> Result<Self, WorkflowError> {
+        Ok(Self(serde_json::to_value(data)?))
     }
 
-    fn deserialize<S: WorkflowData>(&self) -> Result<S, WorkflowError> {
-        serde_json::from_value(self.0.clone()).map_err(|e| WorkflowError(e.to_string()))
+    fn load<S: WorkflowData>(&self) -> Result<S, WorkflowError> {
+        Ok(serde_json::from_value(self.0.clone())?)
     }
 }
 
@@ -132,8 +127,8 @@ where
         data: &PersistedData,
     ) -> Result<Transition<PersistedState, PersistedData>, WorkflowError> {
         // Deserialize state and data
-        let state: S = state.deserialize()?;
-        let data: D = data.deserialize()?;
+        let state: S = state.load()?;
+        let data: D = data.load()?;
 
         // Instantiate and run:
         let workflow = W::new();
@@ -141,11 +136,11 @@ where
 
         // Translate outcome:
         match result {
-            Transition::State(s) => Ok(Transition::State(PersistedState::serialize(s)?)),
-            Transition::Data(d) => Ok(Transition::Data(PersistedData::serialize(d)?)),
+            Transition::State(s) => Ok(Transition::State(PersistedState::store(s)?)),
+            Transition::Data(d) => Ok(Transition::Data(PersistedData::store(d)?)),
             Transition::Both(s, d) => Ok(Transition::Both(
-                PersistedState::serialize(s)?,
-                PersistedData::serialize(d)?,
+                PersistedState::store(s)?,
+                PersistedData::store(d)?,
             )),
             Transition::None => Ok(Transition::None),
             Transition::Final => Ok(Transition::Final),
@@ -158,7 +153,7 @@ fn build_runner<'a, W: Workflow + 'a>() -> Box<dyn WorkflowRunner + 'a> {
 }
 
 mod vault_deposit {
-    use super::{Transition, Workflow, WorkflowError, WorkflowRunner};
+    use super::{Transition, Workflow, WorkflowRunner};
     use crate::build_runner;
 
     struct VaultDeposit;
@@ -175,22 +170,10 @@ mod vault_deposit {
         DepositRequested,
     }
 
-    pub enum Error {
-        Generic(String),
-    }
-
-    impl Into<WorkflowError> for Error {
-        fn into(self) -> WorkflowError {
-            match self {
-                Error::Generic(s) => WorkflowError(s),
-            }
-        }
-    }
-
     impl Workflow for VaultDeposit {
         type State = State;
         type Data = Data;
-        type Error = Error;
+        type Error = anyhow::Error;
 
         fn new() -> Self {
             Self
@@ -255,8 +238,8 @@ enum NestedTransition {
 impl NestedFlow {
     fn new<S: WorkflowState, D: WorkflowData>(state: S, data: D) -> Result<Self, WorkflowError> {
         Ok(Self {
-            state: PersistedState::serialize(state)?,
-            data: PersistedData::serialize(data)?,
+            state: PersistedState::store(state)?,
+            data: PersistedData::store(data)?,
         })
     }
 
@@ -298,7 +281,7 @@ where
 }
 
 mod nested_flows {
-    use super::{NestedFlow, Transition, Workflow, WorkflowError, WorkflowRunner, build_runner};
+    use super::{NestedFlow, Transition, Workflow, WorkflowRunner, build_runner};
 
     struct ParentFlow;
 
@@ -325,28 +308,10 @@ mod nested_flows {
         WaitingChild,
     }
 
-    pub enum Error {
-        Generic(String),
-    }
-
-    impl Into<WorkflowError> for Error {
-        fn into(self) -> WorkflowError {
-            match self {
-                Error::Generic(s) => WorkflowError(s),
-            }
-        }
-    }
-
-    impl From<WorkflowError> for Error {
-        fn from(value: WorkflowError) -> Self {
-            Self::Generic(value.to_string())
-        }
-    }
-
     impl Workflow for ParentFlow {
         type State = ParentState;
         type Data = ParentData;
-        type Error = Error;
+        type Error = anyhow::Error;
 
         fn new() -> Self {
             Self
@@ -397,7 +362,7 @@ mod nested_flows {
     impl Workflow for FlavorA {
         type State = FlavorAState;
         type Data = FlavorAData;
-        type Error = Error;
+        type Error = anyhow::Error;
 
         fn new() -> Self {
             Self
@@ -465,8 +430,8 @@ impl PersistedWorkflow {
         Ok(Self {
             id: 0,
             flow,
-            state: PersistedState::serialize(state)?,
-            data: PersistedData::serialize(data)?,
+            state: PersistedState::store(state)?,
+            data: PersistedData::store(data)?,
             finished: false,
         })
     }
@@ -532,7 +497,7 @@ impl WorkflowsProcessor {
                     continue;
                 }
                 Err(e) => {
-                    println!("[!] Error processing {}", e.0)
+                    println!("[!] Error processing {:?}", e)
                 }
             }
             some_pending = true;
