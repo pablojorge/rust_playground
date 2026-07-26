@@ -1,10 +1,14 @@
 use std::collections::HashMap;
 
-use crate::workflow::WorkflowOutput;
+use crate::workflow::{Runnable, WorkflowOutput};
 
 use super::{
     PersistedValue, Transition, WorkflowError, WorkflowParams, WorkflowRunner, WorkflowState,
 };
+
+pub trait Registrable: Runnable {
+    fn get_key() -> String;
+}
 
 pub struct RunnerRegistry {
     registry: HashMap<String, Box<dyn WorkflowRunner>>,
@@ -17,8 +21,8 @@ impl RunnerRegistry {
         }
     }
 
-    pub fn register(&mut self, flow: &str, runner: Box<dyn WorkflowRunner>) {
-        self.registry.insert(flow.to_string(), runner);
+    pub fn register<W: Registrable>(&mut self) {
+        self.registry.insert(W::get_key(), W::runner());
     }
 }
 
@@ -76,46 +80,53 @@ impl NestedWorkflow {
     }
 }
 
-pub struct WorkflowsProcessor {
-    registry: RunnerRegistry,
-    store: HashMap<u32, (String, PersistedWorkflow)>,
+pub struct Repository {
+    workflows: HashMap<usize, (String, PersistedWorkflow)>,
 }
 
-impl WorkflowsProcessor {
-    pub fn new(registry: RunnerRegistry) -> Self {
+impl Repository {
+    pub fn new() -> Self {
         Self {
-            registry,
-            store: Default::default(),
+            workflows: Default::default(),
         }
     }
 
-    pub fn add(&mut self, id: u32, key: String, flow: PersistedWorkflow) {
-        self.store.insert(id, (key, flow));
+    pub fn add<W: Registrable>(&mut self, flow: PersistedWorkflow) {
+        let key = W::get_key();
+        let id = self.workflows.len();
+        self.workflows.insert(id, (key, flow));
+    }
+
+    fn get_pending(&mut self) -> impl Iterator<Item = (&usize, &mut (String, PersistedWorkflow))> {
+        self.workflows
+            .iter_mut()
+            .filter(|(_, (_, flow))| flow.output.is_none())
+    }
+}
+
+pub struct WorkflowsProcessor {
+    registry: RunnerRegistry,
+    repository: Repository,
+}
+
+impl WorkflowsProcessor {
+    pub fn new(registry: RunnerRegistry, repository: Repository) -> Self {
+        Self {
+            registry,
+            repository,
+        }
     }
 
     // Return true if there's at least one pending item
     pub fn process(&mut self) -> bool {
-        if self
-            .store
-            .iter()
-            .all(|(_, (_, flow))| flow.output.is_some())
-        {
-            return false;
-        }
+        let mut some_processed = false;
 
-        for (id, (key, flow)) in self.store.iter_mut() {
-            if flow.output.is_some() {
-                println!("Flow {id} is finished, skipping");
-                continue;
-            }
-
-            // println!("\nFlow {id} is NOT finished, processing");
+        for (_, (key, flow)) in self.repository.get_pending() {
+            some_processed = true;
 
             let Some(runner) = self.registry.registry.get(key.as_str()) else {
                 panic!("No runner registered for {}", key);
             };
-
-            // println!("[.] Params: {}, processing...", flow.params);
 
             match flow.step(runner.as_ref()) {
                 Ok(Transition::None) => {}
@@ -132,6 +143,6 @@ impl WorkflowsProcessor {
             println!("----");
         }
 
-        true
+        some_processed
     }
 }

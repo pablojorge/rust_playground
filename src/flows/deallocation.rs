@@ -1,9 +1,9 @@
 use crate::workflow::{
-    Transition, Workflow, WorkflowError, WorkflowRunner, build_runner,
-    registry::{NestedWorkflow, PersistedWorkflow},
+    Runnable, Transition, Workflow, WorkflowError, WorkflowRunner,
+    registry::{NestedWorkflow, Registrable},
 };
 
-struct Deallocation {
+pub struct Deallocation {
     params: DeallocationParams,
 }
 
@@ -81,8 +81,12 @@ impl Workflow for Deallocation {
     }
 }
 
-pub fn get_runner() -> Box<dyn WorkflowRunner> {
-    build_runner::<Deallocation>()
+impl Runnable for Deallocation {}
+
+impl Registrable for Deallocation {
+    fn get_key() -> String {
+        "Deallocation".to_string()
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -107,10 +111,6 @@ impl SolDealloc {
             SolDeallocParams { amount },
             SolDeallocState::Initial,
         )?)
-    }
-
-    fn runner() -> Box<dyn WorkflowRunner> {
-        build_runner::<Self>()
     }
 }
 
@@ -155,6 +155,8 @@ impl Workflow for SolDealloc {
     }
 }
 
+impl Runnable for SolDealloc {}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SplitParams {
     amount: String,
@@ -176,10 +178,6 @@ impl Split {
             SplitParams { amount },
             SplitState::Initial,
         )?)
-    }
-
-    fn runner() -> Box<dyn WorkflowRunner> {
-        build_runner::<Self>()
     }
 }
 
@@ -210,3 +208,5 @@ impl Workflow for Split {
         }
     }
 }
+
+impl Runnable for Split {}

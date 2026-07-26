@@ -3,15 +3,16 @@ pub mod workflow;
 
 use workflow::registry::{PersistedWorkflow, RunnerRegistry, WorkflowsProcessor};
 
+use crate::workflow::registry::Repository;
+
 fn main() {
     let mut runners = RunnerRegistry::new();
-    runners.register("deallocation", flows::deallocation::get_runner());
-    runners.register("withdrawal", flows::withdrawal::get_runner());
+    runners.register::<flows::deallocation::Deallocation>();
+    runners.register::<flows::withdrawal::Withdrawal>();
 
-    let mut store = WorkflowsProcessor::new(runners);
-    store.add(
-        1,
-        "deallocation".to_string(),
+    let mut repository = Repository::new();
+
+    repository.add::<flows::deallocation::Deallocation>(
         PersistedWorkflow::new(
             flows::deallocation::DeallocationParams {
                 asset: flows::deallocation::Asset::Solana,
@@ -21,24 +22,21 @@ fn main() {
         )
         .unwrap(),
     );
-    // store.add(
-    //     PersistedWorkflow::new(
-    //         "withdrawal".to_string(),
-    //         flows::withdrawal::Params {
-    //             asset: "SOL".to_string(),
-    //             amount: "1.1234".to_string(),
-    //         },
-    //         flows::withdrawal::State::Initial,
-    //         flows::withdrawal::Data {
-    //             counter: 0,
-    //             raw_tx: None,
-    //         },
-    //     )
-    //     .unwrap(),
-    // );
+    repository.add::<flows::withdrawal::Withdrawal>(
+        PersistedWorkflow::new(
+            flows::withdrawal::Params {
+                asset: "SOL".to_string(),
+                amount: "1.1234".to_string(),
+            },
+            flows::withdrawal::State::Initial,
+        )
+        .unwrap(),
+    );
+
+    let mut processor = WorkflowsProcessor::new(runners, repository);
 
     loop {
-        if !store.process() {
+        if !processor.process() {
             println!("All processed!");
             break;
         }

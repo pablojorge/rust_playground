@@ -1,6 +1,6 @@
-use crate::workflow::{Transition, Workflow, WorkflowRunner, build_runner};
+use crate::workflow::{Runnable, Transition, Workflow, registry::Registrable};
 
-struct Withdrawal {
+pub struct Withdrawal {
     params: Params,
 }
 
@@ -34,28 +34,37 @@ impl Workflow for Withdrawal {
     ) -> Result<Transition<Self::State, Self::Output>, Self::Error> {
         match state {
             State::Initial => {
-                self.request_approval();
+                println!(
+                    "Withdrawal: Requesting approval of {} {}...",
+                    self.params.amount, self.params.asset
+                );
+
                 Ok(Transition::Next(State::WaitingApproval(5)))
             }
             State::WaitingApproval(counter) => {
+                println!("Withdrawal: Waiting Approval ({counter})");
                 if *counter > 0 {
                     Ok(Transition::Next(State::WaitingApproval(counter - 1)))
                 } else {
-                    self.approve_request();
+                    println!(
+                        "Withdrawal: Approving request of {} {}...",
+                        self.params.amount, self.params.asset
+                    );
                     Ok(Transition::Next(State::NotBroadcasted(
                         "raw_tx".to_string(),
                     )))
                 }
             }
             State::NotBroadcasted(raw_tx) => {
-                println!("Broadcasting tx '{raw_tx}'...");
+                println!("Withdrawal: Broadcasting tx '{raw_tx}'...");
                 Ok(Transition::Next(State::WaitingConfirmation(5)))
             }
             State::WaitingConfirmation(counter) => {
+                println!("Withdrawal: WaitingConfirmation({counter})");
                 if *counter > 0 {
                     Ok(Transition::Next(State::WaitingConfirmation(counter - 1)))
                 } else {
-                    println!("Withdrawal confirmed, leaving...");
+                    println!("Withdrawal: Confirmed, leaving...");
                     Ok(Transition::Final(()))
                 }
             }
@@ -63,22 +72,10 @@ impl Workflow for Withdrawal {
     }
 }
 
-impl Withdrawal {
-    fn request_approval(&self) {
-        println!(
-            "Requesting approval of {} {}...",
-            self.params.amount, self.params.asset
-        );
-    }
+impl Runnable for Withdrawal {}
 
-    fn approve_request(&self) {
-        println!(
-            "Approving request of {} {}...",
-            self.params.amount, self.params.asset
-        );
+impl Registrable for Withdrawal {
+    fn get_key() -> String {
+        "Withdrawal".to_string()
     }
-}
-
-pub fn get_runner() -> Box<dyn WorkflowRunner> {
-    build_runner::<Withdrawal>()
 }

@@ -133,6 +133,11 @@ where
     }
 }
 
-pub fn build_runner<'a, W: Workflow + 'a>() -> Box<dyn WorkflowRunner + 'a> {
-    Box::new(PersistedRunner::<_, _, _, _, W>::new())
+pub trait Runnable
+where
+    Self: Workflow + Sized + 'static,
+{
+    fn runner() -> Box<dyn WorkflowRunner + 'static> {
+        Box::new(PersistedRunner::<_, _, _, _, Self>::new())
+    }
 }
