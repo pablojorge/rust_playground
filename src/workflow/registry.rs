@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
 use crate::workflow::{Runnable, WorkflowOutput};
 
@@ -80,27 +80,55 @@ impl NestedWorkflow {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum TransitionLog {
+    State {
+        prev: PersistedValue,
+        new: PersistedValue,
+    },
+    Final {
+        output: PersistedValue,
+    },
+}
+
 pub struct Repository {
-    workflows: HashMap<usize, (String, PersistedWorkflow)>,
+    workflows: RefCell<HashMap<usize, (String, PersistedWorkflow)>>,
+    log: RefCell<HashMap<usize, Vec<TransitionLog>>>,
 }
 
 impl Repository {
     pub fn new() -> Self {
         Self {
             workflows: Default::default(),
+            log: Default::default(),
         }
     }
 
-    pub fn add<W: Registrable>(&mut self, flow: PersistedWorkflow) {
+    pub fn add<W: Registrable>(&self, flow: PersistedWorkflow) {
         let key = W::get_key();
-        let id = self.workflows.len();
-        self.workflows.insert(id, (key, flow));
+        let mut workflows = self.workflows.borrow_mut();
+        let id = workflows.len();
+        workflows.insert(id, (key, flow));
     }
 
-    fn get_pending(&mut self) -> impl Iterator<Item = (&usize, &mut (String, PersistedWorkflow))> {
-        self.workflows
-            .iter_mut()
-            .filter(|(_, (_, flow))| flow.output.is_none())
+    fn get_workflows(&self) -> std::cell::RefMut<'_, HashMap<usize, (String, PersistedWorkflow)>> {
+        self.workflows.borrow_mut()
+    }
+
+    fn append_log(&self, id: usize, log: TransitionLog) {
+        let mut entries = self.log.borrow_mut();
+        match entries.get_mut(&id) {
+            Some(vec) => {
+                vec.push(log);
+            }
+            None => {
+                entries.insert(id, vec![log]);
+            }
+        };
+    }
+
+    pub fn get_logs(&self) -> std::cell::Ref<'_, HashMap<usize, Vec<TransitionLog>>> {
+        self.log.borrow()
     }
 }
 
@@ -121,7 +149,12 @@ impl WorkflowsProcessor {
     pub fn process(&mut self) -> bool {
         let mut some_processed = false;
 
-        for (_, (key, flow)) in self.repository.get_pending() {
+        let mut workflows = self.repository.get_workflows();
+        let pending = workflows
+            .iter_mut()
+            .filter(|(_, (_, flow))| flow.output.is_none());
+
+        for (id, (key, flow)) in pending {
             some_processed = true;
 
             let Some(runner) = self.registry.registry.get(key.as_str()) else {
@@ -131,9 +164,22 @@ impl WorkflowsProcessor {
             match flow.step(runner.as_ref()) {
                 Ok(Transition::None) => {}
                 Ok(Transition::Next(next_state)) => {
+                    self.repository.append_log(
+                        *id,
+                        TransitionLog::State {
+                            prev: flow.state.clone(),
+                            new: next_state.clone(),
+                        },
+                    );
                     flow.state = next_state;
                 }
                 Ok(Transition::Final(output)) => {
+                    self.repository.append_log(
+                        *id,
+                        TransitionLog::Final {
+                            output: output.clone(),
+                        },
+                    );
                     flow.output = Some(output);
                 }
                 Err(e) => {
@@ -144,5 +190,19 @@ impl WorkflowsProcessor {
         }
 
         some_processed
+    }
+
+    pub fn dump_logs(&self) -> Result<(), WorkflowError> {
+        let logs = self.repository.get_logs();
+
+        for (id, entries) in logs.iter() {
+            println!("Transitions for {id}:");
+            for entry in entries.iter() {
+                println!(" - {}", serde_json::to_string(entry)?);
+                // println!(" - {}", serde_json::to_string_pretty(entry)?);
+            }
+        }
+
+        Ok(())
     }
 }

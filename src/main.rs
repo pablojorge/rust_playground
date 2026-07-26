@@ -7,21 +7,11 @@ use crate::workflow::registry::Repository;
 
 fn main() {
     let mut runners = RunnerRegistry::new();
-    runners.register::<flows::deallocation::Deallocation>();
     runners.register::<flows::withdrawal::Withdrawal>();
+    runners.register::<flows::deallocation::Deallocation>();
 
-    let mut repository = Repository::new();
+    let repository = Repository::new();
 
-    repository.add::<flows::deallocation::Deallocation>(
-        PersistedWorkflow::new(
-            flows::deallocation::DeallocationParams {
-                asset: flows::deallocation::Asset::Solana,
-                amount: "45.123".to_string(),
-            },
-            flows::deallocation::DeallocationState::Initial,
-        )
-        .unwrap(),
-    );
     repository.add::<flows::withdrawal::Withdrawal>(
         PersistedWorkflow::new(
             flows::withdrawal::Params {
@@ -29,6 +19,16 @@ fn main() {
                 amount: "1.1234".to_string(),
             },
             flows::withdrawal::State::Initial,
+        )
+        .unwrap(),
+    );
+    repository.add::<flows::deallocation::Deallocation>(
+        PersistedWorkflow::new(
+            flows::deallocation::DeallocationParams {
+                asset: flows::deallocation::Asset::Solana,
+                amount: "45.123".to_string(),
+            },
+            flows::deallocation::DeallocationState::Initial,
         )
         .unwrap(),
     );
@@ -41,4 +41,6 @@ fn main() {
             break;
         }
     }
+
+    processor.dump_logs().unwrap();
 }
