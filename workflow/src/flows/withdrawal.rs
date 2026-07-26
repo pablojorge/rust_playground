@@ -1,4 +1,6 @@
-use crate::workflow::{Runnable, Transition, Workflow, registry::Registrable};
+use crate::workflow::{
+    PersistedWorkflow, Runnable, Transition, Workflow, WorkflowError, registry::Registrable,
+};
 
 pub struct Withdrawal {
     params: Params,
@@ -69,6 +71,12 @@ impl Workflow for Withdrawal {
                 }
             }
         }
+    }
+}
+
+impl Withdrawal {
+    pub fn new_flow(asset: String, amount: String) -> Result<PersistedWorkflow, WorkflowError> {
+        PersistedWorkflow::new(Params { asset, amount }, State::Initial)
     }
 }
 

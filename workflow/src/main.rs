@@ -14,22 +14,12 @@ fn main() {
     let mut repository = WorkflowRepo::new();
 
     repository.add::<flows::withdrawal::Withdrawal>(
-        PersistedWorkflow::new(
-            flows::withdrawal::Params {
-                asset: "SOL".to_string(),
-                amount: "1.1234".to_string(),
-            },
-            flows::withdrawal::State::Initial,
-        )
-        .unwrap(),
+        flows::withdrawal::Withdrawal::new_flow("SOL".to_string(), "1.1234".to_string()).unwrap(),
     );
     repository.add::<flows::deallocation::Deallocation>(
-        PersistedWorkflow::new(
-            flows::deallocation::DeallocationParams {
-                asset: flows::deallocation::Asset::Solana,
-                amount: "45.123".to_string(),
-            },
-            flows::deallocation::DeallocationState::Initial,
+        flows::deallocation::Deallocation::new_flow(
+            flows::deallocation::Asset::Solana,
+            "45.123".to_string(),
         )
         .unwrap(),
     );

@@ -1,5 +1,5 @@
 use crate::workflow::{
-    Runnable, Transition, Workflow, WorkflowError, WorkflowRunner,
+    PersistedWorkflow, Runnable, Transition, Workflow, WorkflowError, WorkflowRunner,
     nested::{NestedTransition, NestedWorkflow},
     registry::Registrable,
 };
@@ -33,9 +33,9 @@ impl Asset {
         }
     }
 
-    fn init_flow(&self, amount: String) -> Result<NestedWorkflow, WorkflowError> {
+    fn new_flow(&self, amount: String) -> Result<NestedWorkflow, WorkflowError> {
         match self {
-            Asset::Solana => SolDealloc::init_flow(amount),
+            Asset::Solana => SolDealloc::new_flow(amount),
         }
     }
 }
@@ -59,7 +59,7 @@ impl Workflow for Deallocation {
                 println!("Deallocation: Starting nested flow SolDealloc");
                 Ok(Transition::Next(DeallocationState::WaitingAsset(
                     self.params.asset.clone(),
-                    self.params.asset.init_flow(self.params.amount.clone())?,
+                    self.params.asset.new_flow(self.params.amount.clone())?,
                 )))
             }
             DeallocationState::WaitingAsset(asset, nested) => {
@@ -79,6 +79,15 @@ impl Workflow for Deallocation {
                 Ok(Transition::Final(()))
             }
         }
+    }
+}
+
+impl Deallocation {
+    pub fn new_flow(asset: Asset, amount: String) -> Result<PersistedWorkflow, WorkflowError> {
+        PersistedWorkflow::new(
+            DeallocationParams { asset, amount },
+            DeallocationState::Initial,
+        )
     }
 }
 
@@ -107,7 +116,7 @@ struct SolDealloc {
 }
 
 impl SolDealloc {
-    fn init_flow(amount: String) -> Result<NestedWorkflow, WorkflowError> {
+    fn new_flow(amount: String) -> Result<NestedWorkflow, WorkflowError> {
         Ok(NestedWorkflow::new(
             SolDeallocParams { amount },
             SolDeallocState::Initial,
@@ -133,7 +142,7 @@ impl Workflow for SolDealloc {
             SolDeallocState::Initial => {
                 println!("SolDealloc: Switching to WaitingSplit");
                 Ok(Transition::Next(SolDeallocState::WaitingSplit(
-                    Split::init_flow(self.params.amount.clone())?,
+                    Split::new_flow(self.params.amount.clone())?,
                 )))
             }
             SolDeallocState::WaitingSplit(split) => {
@@ -176,7 +185,7 @@ struct Split {
 }
 
 impl Split {
-    fn init_flow(amount: String) -> Result<NestedWorkflow, WorkflowError> {
+    fn new_flow(amount: String) -> Result<NestedWorkflow, WorkflowError> {
         Ok(NestedWorkflow::new(
             SplitParams { amount },
             SplitState::Initial,
