@@ -3,6 +3,8 @@ use std::{fmt::Display, marker::PhantomData};
 use serde::{Deserialize, Serialize};
 
 pub mod nested;
+pub mod persistence;
+pub mod processor;
 pub mod registry;
 
 pub enum Transition<S, O> {

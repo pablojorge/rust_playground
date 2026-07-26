@@ -2,8 +2,8 @@ mod flows;
 pub mod workflow;
 
 use workflow::{
-    PersistedWorkflow,
-    registry::{Repository, RunnerRegistry, WorkflowsProcessor},
+    PersistedWorkflow, persistence::WorkflowRepo, processor::WorkflowsProcessor,
+    registry::RunnerRegistry,
 };
 
 fn main() {
@@ -11,7 +11,7 @@ fn main() {
     runners.register::<flows::withdrawal::Withdrawal>();
     runners.register::<flows::deallocation::Deallocation>();
 
-    let repository = Repository::new();
+    let mut repository = WorkflowRepo::new();
 
     repository.add::<flows::withdrawal::Withdrawal>(
         PersistedWorkflow::new(
