@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::workflow::WorkflowOutput;
+
 use super::{
     PersistedValue, Transition, WorkflowError, WorkflowParams, WorkflowRunner, WorkflowState,
 };
@@ -39,32 +41,38 @@ impl PersistedWorkflow {
         })
     }
 
-    pub fn with_state(self, state: PersistedValue) -> Result<Self, WorkflowError> {
-        Ok(Self { state, ..self })
-    }
-
     pub fn step(
         &self,
         runner: &dyn WorkflowRunner,
     ) -> Result<Transition<PersistedValue, PersistedValue>, WorkflowError> {
-        let transition = runner.step(&self.params, &self.state);
+        runner.step(&self.params, &self.state)
+    }
+}
 
-        match &transition {
-            Ok(Transition::None) => {
-                println!("[-] No transition")
-            }
-            Ok(Transition::Next(next_state)) => {
-                println!("[+] Transition from {} to {}", self.state, next_state);
-            }
-            Ok(Transition::Final(output)) => {
-                println!("[-] Obtained output: {output}");
-            }
-            Err(e) => {
-                println!("[!] Error processing {:?}", e)
-            }
-        }
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct NestedWorkflow(PersistedWorkflow);
 
-        transition
+impl NestedWorkflow {
+    pub fn new<P: WorkflowParams, S: WorkflowState>(
+        params: P,
+        state: S,
+    ) -> Result<Self, WorkflowError> {
+        Ok(Self(PersistedWorkflow::new(params, state)?))
+    }
+
+    pub fn step<O: WorkflowOutput>(
+        &self,
+        runner: &dyn WorkflowRunner,
+    ) -> Result<Transition<Self, O>, WorkflowError> {
+        Ok(match self.0.step(runner)? {
+            Transition::None => Transition::None,
+            Transition::Next(next_state) => Transition::Next(Self(PersistedWorkflow {
+                params: self.0.params.clone(),
+                state: next_state,
+                output: self.0.output.clone(),
+            })),
+            Transition::Final(output) => Transition::Final(output.load()?),
+        })
     }
 }
 
@@ -101,13 +109,13 @@ impl WorkflowsProcessor {
                 continue;
             }
 
-            println!("\nFlow {id} is NOT finished, processing");
+            // println!("\nFlow {id} is NOT finished, processing");
 
             let Some(runner) = self.registry.registry.get(key.as_str()) else {
                 panic!("No runner registered for {}", key);
             };
 
-            println!("[.] Params: {}, processing...", flow.params);
+            // println!("[.] Params: {}, processing...", flow.params);
 
             match flow.step(runner.as_ref()) {
                 Ok(Transition::None) => {}
@@ -121,6 +129,7 @@ impl WorkflowsProcessor {
                     println!("[!] Error processing {:?}", e)
                 }
             }
+            println!("----");
         }
 
         true
