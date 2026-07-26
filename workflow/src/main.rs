@@ -2,8 +2,7 @@ mod flows;
 pub mod workflow;
 
 use workflow::{
-    PersistedWorkflow, persistence::WorkflowRepo, processor::WorkflowsProcessor,
-    registry::RunnerRegistry,
+    persistence::WorkflowRepo, processor::WorkflowsProcessor, registry::RunnerRegistry,
 };
 
 fn main() {
@@ -13,16 +12,18 @@ fn main() {
 
     let mut repository = WorkflowRepo::new();
 
-    repository.add::<flows::withdrawal::Withdrawal>(
-        flows::withdrawal::Withdrawal::new_flow("SOL".to_string(), "1.1234".to_string()).unwrap(),
-    );
-    repository.add::<flows::deallocation::Deallocation>(
-        flows::deallocation::Deallocation::new_flow(
-            flows::deallocation::Asset::Solana,
-            "45.123".to_string(),
-        )
-        .unwrap(),
-    );
+    repository
+        .new_flow::<_, flows::withdrawal::Withdrawal>(flows::withdrawal::Params {
+            asset: "SOL".to_string(),
+            amount: "1.1234".to_string(),
+        })
+        .unwrap();
+    repository
+        .new_flow::<_, flows::deallocation::Deallocation>(flows::deallocation::DeallocationParams {
+            asset: flows::deallocation::Asset::Solana,
+            amount: "45.123".to_string(),
+        })
+        .unwrap();
 
     let mut processor = WorkflowsProcessor::new(runners, repository);
 

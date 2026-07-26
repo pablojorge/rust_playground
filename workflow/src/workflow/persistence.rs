@@ -1,6 +1,14 @@
 use std::collections::HashMap;
 
-use crate::workflow::{PersistedValue, PersistedWorkflow, WorkflowError, registry::Registrable};
+use crate::workflow::{
+    PersistedValue, PersistedWorkflow, WorkflowError, WorkflowParams, registry::Registrable,
+};
+
+pub trait Initializable {
+    type Params: WorkflowParams;
+
+    fn init(params: Self::Params) -> Result<PersistedWorkflow, WorkflowError>;
+}
 
 pub struct WorkflowRepo(HashMap<usize, (String, PersistedWorkflow)>);
 
@@ -9,10 +17,15 @@ impl WorkflowRepo {
         Self(Default::default())
     }
 
-    pub fn add<W: Registrable>(&mut self, flow: PersistedWorkflow) {
+    pub fn new_flow<P: WorkflowParams, W: Registrable + Initializable<Params = P>>(
+        &mut self,
+        params: P,
+    ) -> Result<(), WorkflowError> {
         let key = W::get_key();
         let id = self.0.len();
+        let flow = W::init(params)?;
         self.0.insert(id, (key, flow));
+        Ok(())
     }
 
     pub fn get_pending(

@@ -55,7 +55,7 @@ pub trait Workflow {
     type Output: WorkflowOutput;
     type Error: Into<WorkflowError>;
 
-    fn new(params: Self::Params) -> Result<Self, Self::Error>
+    fn load(params: Self::Params) -> Result<Self, Self::Error>
     where
         Self: Sized;
 
@@ -151,7 +151,7 @@ where
         let state: S = state.load()?;
 
         // Instantiate and run:
-        let workflow = W::new(params).map_err(|e| e.into())?;
+        let workflow = W::load(params).map_err(|e| e.into())?;
         let result = workflow.step(&state).map_err(|e| e.into())?;
 
         // Translate outcome:

@@ -1,6 +1,7 @@
 use crate::workflow::{
     PersistedWorkflow, Runnable, Transition, Workflow, WorkflowError, WorkflowRunner,
     nested::{NestedTransition, NestedWorkflow},
+    persistence::Initializable,
     registry::Registrable,
 };
 
@@ -46,7 +47,7 @@ impl Workflow for Deallocation {
     type Output = ();
     type Error = anyhow::Error;
 
-    fn new(params: Self::Params) -> Result<Self, Self::Error> {
+    fn load(params: Self::Params) -> Result<Self, Self::Error> {
         Ok(Self { params })
     }
 
@@ -82,12 +83,11 @@ impl Workflow for Deallocation {
     }
 }
 
-impl Deallocation {
-    pub fn new_flow(asset: Asset, amount: String) -> Result<PersistedWorkflow, WorkflowError> {
-        PersistedWorkflow::new(
-            DeallocationParams { asset, amount },
-            DeallocationState::Initial,
-        )
+impl Initializable for Deallocation {
+    type Params = DeallocationParams;
+
+    fn init(params: Self::Params) -> Result<PersistedWorkflow, WorkflowError> {
+        PersistedWorkflow::new(params, DeallocationState::Initial)
     }
 }
 
@@ -130,7 +130,7 @@ impl Workflow for SolDealloc {
     type Output = ();
     type Error = anyhow::Error;
 
-    fn new(params: Self::Params) -> Result<Self, Self::Error> {
+    fn load(params: Self::Params) -> Result<Self, Self::Error> {
         Ok(Self { params })
     }
 
@@ -199,7 +199,7 @@ impl Workflow for Split {
     type Output = String;
     type Error = anyhow::Error;
 
-    fn new(params: Self::Params) -> Result<Self, Self::Error> {
+    fn load(params: Self::Params) -> Result<Self, Self::Error> {
         Ok(Self { params })
     }
 
