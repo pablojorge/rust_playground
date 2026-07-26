@@ -1,9 +1,10 @@
 mod flows;
 pub mod workflow;
 
-use workflow::registry::{PersistedWorkflow, RunnerRegistry, WorkflowsProcessor};
-
-use crate::workflow::registry::Repository;
+use workflow::{
+    PersistedWorkflow,
+    registry::{Repository, RunnerRegistry, WorkflowsProcessor},
+};
 
 fn main() {
     let mut runners = RunnerRegistry::new();
@@ -42,5 +43,5 @@ fn main() {
         }
     }
 
-    processor.dump_logs().unwrap();
+    processor.dump_logs(false).unwrap();
 }

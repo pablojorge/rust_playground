@@ -2,6 +2,7 @@ use std::{fmt::Display, marker::PhantomData};
 
 use serde::{Deserialize, Serialize};
 
+pub mod nested;
 pub mod registry;
 
 pub enum Transition<S, O> {
@@ -68,6 +69,33 @@ pub trait WorkflowRunner {
         params: &PersistedValue,
         state: &PersistedValue,
     ) -> Result<Transition<PersistedValue, PersistedValue>, WorkflowError>;
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct PersistedWorkflow {
+    params: PersistedValue,
+    state: PersistedValue,
+    output: Option<PersistedValue>,
+}
+
+impl PersistedWorkflow {
+    pub fn new<P: WorkflowParams, S: WorkflowState>(
+        params: P,
+        state: S,
+    ) -> Result<Self, WorkflowError> {
+        Ok(Self {
+            params: PersistedValue::store(params)?,
+            state: PersistedValue::store(state)?,
+            output: None,
+        })
+    }
+
+    pub fn step(
+        &self,
+        runner: &dyn WorkflowRunner,
+    ) -> Result<Transition<PersistedValue, PersistedValue>, WorkflowError> {
+        runner.step(&self.params, &self.state)
+    }
 }
 
 struct PersistedRunner<

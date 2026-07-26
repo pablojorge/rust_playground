@@ -1,9 +1,7 @@
 use std::{cell::RefCell, collections::HashMap};
 
-use crate::workflow::{Runnable, WorkflowOutput};
-
-use super::{
-    PersistedValue, Transition, WorkflowError, WorkflowParams, WorkflowRunner, WorkflowState,
+use crate::workflow::{
+    PersistedValue, PersistedWorkflow, Runnable, Transition, WorkflowError, WorkflowRunner,
 };
 
 pub trait Registrable: Runnable {
@@ -23,66 +21,6 @@ impl RunnerRegistry {
 
     pub fn register<W: Registrable>(&mut self) {
         self.registry.insert(W::get_key(), W::runner());
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct PersistedWorkflow {
-    params: PersistedValue,
-    state: PersistedValue,
-    output: Option<PersistedValue>,
-}
-
-impl PersistedWorkflow {
-    pub fn new<P: WorkflowParams, S: WorkflowState>(
-        params: P,
-        state: S,
-    ) -> Result<Self, WorkflowError> {
-        Ok(Self {
-            params: PersistedValue::store(params)?,
-            state: PersistedValue::store(state)?,
-            output: None,
-        })
-    }
-
-    pub fn step(
-        &self,
-        runner: &dyn WorkflowRunner,
-    ) -> Result<Transition<PersistedValue, PersistedValue>, WorkflowError> {
-        runner.step(&self.params, &self.state)
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct NestedWorkflow(PersistedWorkflow);
-
-pub enum NestedTransition<Output: WorkflowOutput> {
-    None,
-    Pending(NestedWorkflow),
-    Done(Output),
-}
-
-impl NestedWorkflow {
-    pub fn new<P: WorkflowParams, S: WorkflowState>(
-        params: P,
-        state: S,
-    ) -> Result<Self, WorkflowError> {
-        Ok(Self(PersistedWorkflow::new(params, state)?))
-    }
-
-    pub fn step<O: WorkflowOutput>(
-        &self,
-        runner: &dyn WorkflowRunner,
-    ) -> Result<NestedTransition<O>, WorkflowError> {
-        Ok(match self.0.step(runner)? {
-            Transition::None => NestedTransition::None,
-            Transition::Next(next_state) => NestedTransition::Pending(Self(PersistedWorkflow {
-                params: self.0.params.clone(),
-                state: next_state,
-                output: self.0.output.clone(),
-            })),
-            Transition::Final(output) => NestedTransition::Done(output.load()?),
-        })
     }
 }
 
@@ -198,14 +136,17 @@ impl WorkflowsProcessor {
         some_processed
     }
 
-    pub fn dump_logs(&self) -> Result<(), WorkflowError> {
+    pub fn dump_logs(&self, pretty: bool) -> Result<(), WorkflowError> {
         let logs = self.repository.get_logs();
 
         for (id, entries) in logs.iter() {
             println!("Transitions for {id}:");
             for entry in entries.iter() {
-                println!(" - {}", serde_json::to_string(entry)?);
-                // println!(" - {}", serde_json::to_string_pretty(entry)?);
+                if pretty {
+                    println!(" - {}", serde_json::to_string_pretty(entry)?);
+                } else {
+                    println!(" - {}", serde_json::to_string(entry)?);
+                }
             }
         }
 

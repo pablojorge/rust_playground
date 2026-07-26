@@ -1,6 +1,7 @@
 use crate::workflow::{
     Runnable, Transition, Workflow, WorkflowError, WorkflowRunner,
-    registry::{NestedTransition, NestedWorkflow, Registrable},
+    nested::{NestedTransition, NestedWorkflow},
+    registry::Registrable,
 };
 
 pub struct Deallocation {
