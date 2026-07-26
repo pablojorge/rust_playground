@@ -1,6 +1,6 @@
 use crate::workflow::{
     Runnable, Transition, Workflow, WorkflowError, WorkflowRunner,
-    registry::{NestedWorkflow, Registrable},
+    registry::{NestedTransition, NestedWorkflow, Registrable},
 };
 
 pub struct Deallocation {
@@ -66,11 +66,11 @@ impl Workflow for Deallocation {
                 let runner = asset.runner();
                 let transition = nested.step(runner.as_ref())?;
                 Ok(match transition {
-                    Transition::None => Transition::None,
-                    Transition::Next(next_nested) => Transition::Next(
+                    NestedTransition::None => Transition::None,
+                    NestedTransition::Pending(next_nested) => Transition::Next(
                         DeallocationState::WaitingAsset(asset.clone(), next_nested),
                     ),
-                    Transition::Final(()) => Transition::Next(DeallocationState::Done),
+                    NestedTransition::Done(()) => Transition::Next(DeallocationState::Done),
                 })
             }
             DeallocationState::Done => {
@@ -140,11 +140,13 @@ impl Workflow for SolDealloc {
                 let runner = Split::runner();
                 let transition = split.step(runner.as_ref())?;
                 Ok(match transition {
-                    Transition::None => Transition::None,
-                    Transition::Next(nested) => {
+                    NestedTransition::None => Transition::None,
+                    NestedTransition::Pending(nested) => {
                         Transition::Next(SolDeallocState::WaitingSplit(nested))
                     }
-                    Transition::Final(output) => Transition::Next(SolDeallocState::Step2(output)),
+                    NestedTransition::Done(output) => {
+                        Transition::Next(SolDeallocState::Step2(output))
+                    }
                 })
             }
             SolDeallocState::Step2(tx) => {

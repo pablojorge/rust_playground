@@ -56,6 +56,12 @@ impl PersistedWorkflow {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct NestedWorkflow(PersistedWorkflow);
 
+pub enum NestedTransition<Output: WorkflowOutput> {
+    None,
+    Pending(NestedWorkflow),
+    Done(Output),
+}
+
 impl NestedWorkflow {
     pub fn new<P: WorkflowParams, S: WorkflowState>(
         params: P,
@@ -67,15 +73,15 @@ impl NestedWorkflow {
     pub fn step<O: WorkflowOutput>(
         &self,
         runner: &dyn WorkflowRunner,
-    ) -> Result<Transition<Self, O>, WorkflowError> {
+    ) -> Result<NestedTransition<O>, WorkflowError> {
         Ok(match self.0.step(runner)? {
-            Transition::None => Transition::None,
-            Transition::Next(next_state) => Transition::Next(Self(PersistedWorkflow {
+            Transition::None => NestedTransition::None,
+            Transition::Next(next_state) => NestedTransition::Pending(Self(PersistedWorkflow {
                 params: self.0.params.clone(),
                 state: next_state,
                 output: self.0.output.clone(),
             })),
-            Transition::Final(output) => Transition::Final(output.load()?),
+            Transition::Final(output) => NestedTransition::Done(output.load()?),
         })
     }
 }
