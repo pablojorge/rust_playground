@@ -1,8 +1,6 @@
 use crate::workflow::{
-    PersistedWorkflow, Runnable, Transition, Workflow, WorkflowError, WorkflowRunner,
-    nested::{NestedTransition, NestedWorkflow},
-    persistence::Initializable,
-    registry::Registrable,
+    PersistedWorkflow, Runnable, Transition, Workflow, WorkflowError, nested::NestedWorkflow,
+    persistence::Initializable, registry::Registrable,
 };
 
 pub struct Deallocation {
@@ -18,7 +16,7 @@ pub struct DeallocationParams {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum DeallocationState {
     Initial,
-    WaitingAsset(Asset, NestedWorkflow),
+    WaitingAsset(AssetDealloc),
     Done,
 }
 
@@ -28,15 +26,26 @@ pub enum Asset {
 }
 
 impl Asset {
-    fn runner(&self) -> Box<dyn WorkflowRunner> {
-        match self {
-            Asset::Solana => SolDealloc::runner(),
-        }
+    fn new_flow(&self, amount: String) -> Result<AssetDealloc, WorkflowError> {
+        Ok(match self {
+            Asset::Solana => AssetDealloc::Solana(SolDealloc::new_flow(amount)?),
+        })
     }
+}
 
-    fn new_flow(&self, amount: String) -> Result<NestedWorkflow, WorkflowError> {
+#[derive(serde::Serialize, serde::Deserialize)]
+enum AssetDealloc {
+    Solana(NestedWorkflow<SolDealloc>),
+}
+
+impl AssetDealloc {
+    fn step(&self) -> Result<Transition<AssetDealloc, ()>, WorkflowError> {
         match self {
-            Asset::Solana => SolDealloc::new_flow(amount),
+            AssetDealloc::Solana(nested) => Ok(match nested.step()? {
+                Transition::None => Transition::None,
+                Transition::Next(nested) => Transition::Next(AssetDealloc::Solana(nested)),
+                Transition::Final(output) => Transition::Final(output),
+            }),
         }
     }
 }
@@ -59,20 +68,17 @@ impl Workflow for Deallocation {
             DeallocationState::Initial => {
                 println!("Deallocation: Starting nested flow SolDealloc");
                 Ok(Transition::Next(DeallocationState::WaitingAsset(
-                    self.params.asset.clone(),
                     self.params.asset.new_flow(self.params.amount.clone())?,
                 )))
             }
-            DeallocationState::WaitingAsset(asset, nested) => {
+            DeallocationState::WaitingAsset(asset) => {
                 println!("Deallocation: Waiting for child asset...");
-                let runner = asset.runner();
-                let transition = nested.step(runner.as_ref())?;
-                Ok(match transition {
-                    NestedTransition::None => Transition::None,
-                    NestedTransition::Pending(next_nested) => Transition::Next(
-                        DeallocationState::WaitingAsset(asset.clone(), next_nested),
-                    ),
-                    NestedTransition::Done(()) => Transition::Next(DeallocationState::Done),
+                Ok(match asset.step()? {
+                    Transition::None => Transition::None,
+                    Transition::Next(next_nested) => {
+                        Transition::Next(DeallocationState::WaitingAsset(next_nested))
+                    }
+                    Transition::Final(()) => Transition::Next(DeallocationState::Done),
                 })
             }
             DeallocationState::Done => {
@@ -107,7 +113,7 @@ struct SolDeallocParams {
 #[derive(serde::Serialize, serde::Deserialize)]
 enum SolDeallocState {
     Initial,
-    WaitingSplit(NestedWorkflow),
+    WaitingSplit(NestedWorkflow<Split>),
     Step2(String),
 }
 
@@ -116,7 +122,7 @@ struct SolDealloc {
 }
 
 impl SolDealloc {
-    fn new_flow(amount: String) -> Result<NestedWorkflow, WorkflowError> {
+    fn new_flow(amount: String) -> Result<NestedWorkflow<Self>, WorkflowError> {
         Ok(NestedWorkflow::new(
             SolDeallocParams { amount },
             SolDeallocState::Initial,
@@ -147,16 +153,12 @@ impl Workflow for SolDealloc {
             }
             SolDeallocState::WaitingSplit(split) => {
                 println!("SolDealloc: Waiting split...");
-                let runner = Split::runner();
-                let transition = split.step(runner.as_ref())?;
-                Ok(match transition {
-                    NestedTransition::None => Transition::None,
-                    NestedTransition::Pending(nested) => {
+                Ok(match split.step()? {
+                    Transition::None => Transition::None,
+                    Transition::Next(nested) => {
                         Transition::Next(SolDeallocState::WaitingSplit(nested))
                     }
-                    NestedTransition::Done(output) => {
-                        Transition::Next(SolDeallocState::Step2(output))
-                    }
+                    Transition::Final(output) => Transition::Next(SolDeallocState::Step2(output)),
                 })
             }
             SolDeallocState::Step2(tx) => {
@@ -185,7 +187,7 @@ struct Split {
 }
 
 impl Split {
-    fn new_flow(amount: String) -> Result<NestedWorkflow, WorkflowError> {
+    fn new_flow(amount: String) -> Result<NestedWorkflow<Split>, WorkflowError> {
         Ok(NestedWorkflow::new(
             SplitParams { amount },
             SplitState::Initial,
